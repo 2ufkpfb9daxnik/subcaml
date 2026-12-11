@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>4-2. 自作字句解析器・構文解析器とパーサコンビネータ</title>
+<style>
+body {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 1em;
+  text-align: left;
+}
+</style>
+</head>
+
+<body>
+
+<h1>4-2. 字句解析器および構文解析器の自作</h1>
+
+<h2>0. 導入</h2>
+
+<p>
+文字列として与えられたプログラムから抽象構文木（<code>exp</code> 型のデータ）を自動生成する関数があれば、<code>If (Eq (IntLit 2, IntLit 1), ...)</code> のような複雑な構文木を手作業で記述する必要がなくなる。処理系の仕組みを根本から理解するために、ここではこれらを使わずに OCaml の関数だけで字句解析器と構文解析器を自作する。
+</p>
+
+<p>
+構文解析器の設計にあたっては、 <a href="https://people.cs.nott.ac.uk/pszgmh/monparsing.pdf">Graham Hutton と Erik Meijer による論文 Monadic Parsing in Functional Languages</a> の手法を参考にする。
+</p>
+
+<h3>0-1. 字句解析と構文解析の役割分担</h3>
+
+<p>
+ソースコードの文字列を一気に抽象構文木へ変換するのではなく、処理を <b>字句解析</b> と <b>構文解析</b> の2段階に分割する。
+</p>
+
+<pre>
+入力文字列 (string)
+  ↓ 字句解析 (lex)
+トークン列 (token list)
+  ↓ 構文解析 (parse)
+抽象構文木 (exp)
+</pre>
+
+<h4>0-2. 字句解析とは</h4>
+
+<p>
+字句解析は、ソースコードの文字列を先頭から読み取り、スペースや改行などの不要な空白を取り除いたうえで、意味のある最小単位（<b>トークン</b>：整数リテラル、演算子、括弧、予約語、変数名など）の列に変換する処理である。字句解析の段階では、括弧の対応や演算子の優先順位といった文法構造の正しさは検査しない。
+</p>
+
+<p><b>字句解析の入出力例：</b></p>
+
+<pre>
+(* 入力 : string *)
+"12 + 3 * (4 - 5)"
+
+(* 出力 : (token list, string) result *)
+Ok [INT 12; PLUS; INT 3; TIMES; LPAREN; INT 4; MINUS; INT 5; RPAREN; EOF]
+</pre>
+
+<p>
+この例では、入力文字列中の空白がすべて除去され、連続する文字 <code>'1'</code> と <code>'2'</code> が1つの整数トークン <code>INT 12</code> にまとまり、<code>+</code> や <code>(</code> などの記号がそれぞれ対応するトークンへ変換される。末尾の <code>EOF</code> は入力の終端を表すトークンである。不正な文字が含まれていた場合は <code>Error "..."</code> を返す。
+</p>
+
+<h4>0-3. 構文解析とは</h4>
+
+<p>
+構文解析は、字句解析器が出力したトークン列を先頭から読み込み、演算子の優先順位や結合性、括弧の対応、<code>if</code> 式や <code>let</code> 式の構造などの言語の文法規則に従って、抽象構文木（Abstract Syntax Tree; AST、すなわち <code>exp</code> 型の値）を組み立てる処理である。
+</p>
+
+<p><b>構文解析の入出力例：</b></p>
+
+<pre>
+(* 入力 : token list *)
+[INT 12; PLUS; INT 3; TIMES; LPAREN; INT 4; MINUS; INT 5; RPAREN; EOF]
+
+(* 出力 : (exp, string) result *)
+Ok (Plus (IntLit 12, Times (IntLit 3, Minus (IntLit 4, IntLit 5))))
+</pre>
+
+<p>
+この例では、トークン列の並びから「乗算 <code>*</code> は加算 <code>+</code> より強く結合する」「括弧 <code>( ... )</code> で囲まれた減算 <code>4 - 5</code> が先に1つの部分木になる」という構造が解析され、対応する <code>exp</code> 型の木構造が構築される。括弧が閉じていない場合や演算子の右辺が欠けている場合など、文法に従わないトークン列に対しては <code>Error "..."</code> を返す。
+</p>
+
+<h3>0-4. 実装の進め方</h3>
+
+<p>
+本章では、字句解析器全体を最初からすべて完成させるのではなく、言語機能ごとに「字句解析の拡張 → 構文解析の拡張 → 動作確認」という小さなサイクルを繰り返しながら段階的に処理系を広げていく。
+</p>
+
+<ol>
+<li>整数と四則演算（<code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>、単項マイナス、括弧）</li>
+<li>真偽値（<code>true</code>, <code>false</code>）と比較演算子（<code>=</code>, <code>&lt;</code>, <code>&gt;</code>）</li>
+<li>条件分岐（<code>if ... then ... else ...</code>）</li>
+<li>変数と <code>let</code> 式</li>
+<li>関数（無名関数 <code>fun</code>、関数適用、名前付き関数、再帰関数 <code>let rec</code>）</li>
+<li>組（タプル）とリスト（<code>[]</code>, <code>[...]</code>, <code>::</code>, <code>head</code>, <code>tail</code>）</li>
+<li>パターンと <code>match</code> 式</li>
+</ol>
+
+<hr>
+
+<h2 id="sec-arith">1. 整数と四則演算</h2>
+
+<p>
+この章では、整数リテラル、四則演算 <code>+</code>・<code>-</code>・<code>*</code>・<code>/</code>、単項マイナス、および括弧を含む式を対象として、文字列から抽象構文木 <code>exp</code> を構築する一連の流れを完成させる。
+</p>
+
+<p>
+まずはその前半として、入力された文字列をトークンの列に変換する<b>字句解析器</b>を作成する。
+</p>
+
+<h3>1-1. 字句解析でよく使う関数</h3>
+
+<p>
+これから作成する字句解析器 <code>lex</code> は、<code>string</code> 型のソースコードを受け取り、成功すればトークンのリストを、不正な文字が含まれていればエラーメッセージを返す関数である。処理を次の5つの段階に分けて順番に組み立てていく。
+</p>
+
+<ol>
+<li><b>文字の種類を判定する：</b>1文字が空白文字か数字かを調べる判定関数を作る。</li>
+<li><b>連続する数字を整数にまとめる：</b>数字が連続している部分を切り出し、OCaml の <code>int</code> 型の値に変換する関数を作る。</li>
+<li><b>トークンの型を定義する：</b>四則演算の式に現れるトークンを表すデータ型 <code>token</code> と、表示用の文字列に変換する関数を作る。</li>
+<li><b>文字列全体を先頭から走査する：</b>上記の部品を組み合わせて、文字列の先頭から末尾まで順にトークンを切り出す本体 <code>lex</code> を作る。</li>
+<li><b>字句解析器の動作を確認する：</b>いくつかの入力文字列を <code>lex</code> に渡し、期待通りのトークン列やエラーが返ることを確かめる。</li>
+</ol>
+
+<h4>1-1-1. 文字の種類を判定する（<code>is_space</code> と <code>is_digit</code>）</h4>
+
+<p>
+文字列を1文字ずつ調べていくにあたり、その文字が読み飛ばすべき空白かどうかと、整数の一部となる数字かどうかを判定する関数を用意する。
+</p>
+
+<p>
+空白文字には、半角スペース <code>' '</code> のほか、タブ <code>'\t'</code>、改行 <code>'\n'</code>、キャリッジリターン <code>'\r'</code> がある。これら4種類のいずれかであれば <code>true</code> を返す関数を <code>is_space</code> とする。
+</p>
+
+<p>
+数字の判定には、OCaml で <code>char</code> 型の値同士を文字コードの大小で比較できる性質を利用する。文字 <code>c</code> が <code>'0'</code> 以上かつ <code>'9'</code> 以下であれば、その文字は 10 進数の数字である。
+</p>
+
+<pre>
+(* is_space : char -&gt; bool *)
+let is_space c =
+  c = ' ' || c = '\t' || c = '\n' || c = '\r'
+
+(* is_digit : char -&gt; bool *)
+let is_digit c =
+  '0' &lt;= c &amp;&amp; c &lt;= '9'
+</pre>
+
+<h4>1-1-2. 連続する数字を整数にまとめる（<code>read_int</code>）</h4>
+
+<p>
+入力文字列の中に <code>"123 + 4"</code> のように複数桁の数字が現れた場合、<code>'1'</code>・<code>'2'</code>・<code>'3'</code> を個別のトークンにするのではなく、ひとまとまりの整数として読み取る必要がある。
+</p>
+
+<p>
+ここでは、文字列 <code>s</code>、文字列全体の長さ <code>len</code>、数字が始まった位置 <code>pos</code> を受け取り、数字が途切れる位置まで読み進める補助関数 <code>read_int</code> を作成する。処理は次の手順で行う。
+</p>
+
+<ol>
+<li>再帰関数 <code>find_end i</code> を使い、インデックス <code>i</code> が文字列の末尾未満 <code>i &lt; len</code> であり、かつ <code>i</code> 番目の文字 <code>s.[i]</code> が数字である間だけ <code>i + 1</code> へ進む。</li>
+<li>数字以外の文字に突き当たるか末尾に達したときのインデックスを <code>next_pos</code> とする。</li>
+<li><code>String.sub s pos (next_pos - pos)</code> によって、<code>pos</code> 番目から長さ <code>next_pos - pos</code> 文字分の部分文字列を切り出す。</li>
+<li>切り出した文字列を標準ライブラリの <code>int_of_string</code> で整数に変換し、整数値と次の読み取り開始位置 <code>next_pos</code> の組を返す。</li>
+</ol>
+
+<p>
+例えば、<code>s = "123 + 4"</code> に対して <code>pos = 0</code> から <code>read_int</code> を呼び出すと、<code>0</code>・<code>1</code>・<code>2</code> 番目の文字が数字であり、<code>3</code> 番目の <code>' '</code> で止まるため <code>next_pos = 3</code> となる。その結果、<code>String.sub s 0 3</code> で <code>"123"</code> が切り出され、<code>(123, 3)</code> が返る。
+</p>
+
+<pre>
+(* 位置 pos から連続する数字を読み取り、
+ * 読み取った整数値と次に読み取りをはじめる位置の組を返す
+ * read_int : string -&gt; int -&gt; int -&gt; int * int *)
+let read_int s len pos =
+  (* 数字が途切れる位置を探す *)
+  let rec find_end i =
+    if i &lt; len &amp;&amp; is_digit s.[i]
+      then find_end (i + 1)
+      else i
+  in
+  let next_pos = find_end pos in
+  (* 切り出した部分文字列を整数に変換する *)
+  let num_str = String.sub s pos (next_pos - pos) in
+  (int_of_string num_str, next_pos)
+</pre>
+
+<h4>1-1-3. トークンの型を定義する</h4>
+
+<p>
+次に、切り出した最小単位を表すヴァリアント型 <code>token</code> を定義する。整数と四則演算の式を構成する要素は、整数値、4種類の演算子 <code>+</code>・<code>-</code>・<code>*</code>・<code>/</code>、および左右の括弧 <code>(</code>・<code>)</code> である。これらに加えて、入力の終わりを表す特別なトークン <code>EOF</code> を用意する。後の構文解析器がトークン列を最後まで読み切ったかを判定する際、この <code>EOF</code> を目印として利用する。
+</p>
+
+<p>
+トークンの構成子は慣習に従いすべて大文字で記述する。これにより、後に定義する抽象構文木 <code>exp</code> の構成子 <code>Plus</code> や <code>Minus</code> との名前衝突を避けられる。あわせて、構文エラー時にどのトークンで失敗したかを文字列で表示できるよう、トークンを文字列へ変換する補助関数 <code>string_of_token</code> も定義しておく。
+</p>
+
+<pre>
+type token =
+  | INT of int    (* 整数リテラル: 12, 42 など *)
+  | PLUS          (* + *)
+  | MINUS         (* - *)
+  | TIMES         (* * *)
+  | DIV           (* / *)
+  | LPAREN        (* ( *)
+  | RPAREN        (* ) *)
+  | EOF           (* 入力の終端 *)
+
+(* string_of_token : token -&gt; string *)
+let string_of_token t =
+  match t with
+  | INT n -&gt; string_of_int n
+  | PLUS -&gt; "+"
+  | MINUS -&gt; "-"
+  | TIMES -&gt; "*"
+  | DIV -&gt; "/"
+  | LPAREN -&gt; "("
+  | RPAREN -&gt; ")"
+  | EOF -&gt; "EOF"
+</pre>
+
+<h4>1-1-4. 文字列全体を先頭から走査する</h4>
+
+<p>
+ここまでで作った部品を組み合わせて、文字列 <code>s</code> 全体をトークン列に変換する関数 <code>lex</code> を実装する。
+</p>
+
+<p>
+まず、<code>+</code> や <code>(</code> といった1文字の記号を対応するトークンへ変換する補助関数 <code>token_of_char</code> を定義する。対応する記号であれば <code>Some tok</code> を返し、記号でなければ <code>None</code> を返す。
+</p>
+
+<p>
+次に、本体となる <code>lex</code> を定義する。入力文字列の中に <code>@</code> や <code>$</code> のようなこの段階の言語で使えない文字が含まれている可能性があるため、戻り値の型には <code>result</code> 型を用いる。末尾まで変換できた場合は <code>Ok</code> にトークン列を入れて返し、不正な文字が見つかった場合は処理を打ち切って <code>Error</code> にエラーメッセージを入れて返す。
+</p>
+
+<p>
+文字列の走査は、現在の読み取り位置 <code>pos</code> と、それまでに読み取ったトークンを蓄積するリスト <code>acc</code> を引数にとる再帰関数 <code>loop pos acc</code> で行う。各段階では次の5つの場合分けを行う。
+</p>
+
+<ul>
+<li><b>末尾に到達した場合（<code>pos &gt;= len</code>）：</b>入力の終わりを表す <code>EOF</code> を <code>acc</code> に追加し、<code>List.rev</code> でリストの順序を元に戻して <code>Ok</code> で包んで返す。リストの末尾への追加は要素数に比例して遅くなるため、走査中は先頭への追加で逆順に溜めておき、最後に1回だけ <code>List.rev</code> で反転させる。</li>
+<li><b>空白文字の場合（<code>is_space c</code>）：</b>トークンは生成せず、位置だけを1つ進めて <code>loop (pos + 1) acc</code> を呼び出す。</li>
+<li><b>数字の場合（<code>is_digit c</code>）：</b><code>read_int s len pos</code> で整数値 <code>n</code> と次に読み取りを始める位置 <code>next_pos</code> を取得し、<code>INT n :: acc</code> として <code>next_pos</code> から走査を続ける。</li>
+<li><b>1文字の記号の場合：</b><code>token_of_char c</code> が <code>Some tok</code> を返したら、<code>tok</code> を <code>acc</code> の先頭に追加し、位置を1つ進めて走査を続ける。</li>
+<li><b>上記以外の文字の場合：</b>不正な文字と出現位置を含むエラーメッセージを組み立て、<code>Error</code> を返す。</li>
+</ul>
+
+<pre>
+(* 1文字の記号を対応するトークンに変換する *)
+(* token_of_char : char -&gt; token option *)
+let token_of_char c =
+  match c with
+  | '+' -&gt; Some PLUS
+  | '-' -&gt; Some MINUS
+  | '*' -&gt; Some TIMES
+  | '/' -&gt; Some DIV
+  | '(' -&gt; Some LPAREN
+  | ')' -&gt; Some RPAREN
+  | _ -&gt; None
+
+(* 文字列全体を先頭から走査し、トークンのリストに変換する *)
+(* lex : string -&gt; (token list, string) result *)
+let lex s =
+  let len = String.length s in
+
+  (* pos: 現在の読み取り位置, acc: 読み取ったトークンを逆順に溜めるリスト *)
+  let rec loop pos acc =
+    if pos &gt;= len
+      then
+        (* 文字列の末尾に達したので、終端トークン EOF を加えて順序を元に戻す *)
+        Ok (List.rev (EOF :: acc))
+      else
+        let c = s.[pos] in
+        if is_space c
+          then
+            (* 空白文字はトークンにせず、位置を1つ進めて次を読む *)
+            loop (pos + 1) acc
+          else if is_digit c
+            then
+              (* 数字が続く限りまとめて整数トークンにし、数字の直後の位置から再開する *)
+              let (n, next_pos) = read_int s len pos in
+              loop next_pos (INT n :: acc)
+            else
+              (* 1文字の記号かどうかを調べる *)
+              match token_of_char c with
+              | Some tok -&gt;
+                  (* 対応する記号トークンを先頭に追加し、位置を1つ進める *)
+                  loop (pos + 1) (tok :: acc)
+              | None -&gt;
+                  (* 空白・数字・既知の記号のいずれでもない不正な文字 *)
+                  Error ("Lex error: unexpected character '" ^ String.make 1 c ^ "' at position " ^ string_of_int pos)
+  in
+  loop 0 []
+</pre>
+
+<h4>1-1-5. 字句解析器の動作確認</h4>
+
+<p>
+ここまでのコードで、四則演算の式に対する字句解析器が単体で動作するようになった。手元の OCaml 環境に以下のテスト式を入力し、空白の除去、複数桁の整数の切り出し、記号の連続、および不正な文字に対するエラー報告が正しく機能することを確認しよう。
+</p>
+
+<pre>
+(* 期待される出力: Ok [INT 12; PLUS; INT 3; EOF] *)
+let lex_test1 = lex "12 + 3" ;;
+
+(* 期待される出力: Ok [INT 12; PLUS; INT 3; TIMES; LPAREN; INT 4; MINUS; INT 5; RPAREN; EOF] *)
+let lex_test2 = lex "  12 + 3 * (4 - 5)\n" ;;
+
+(* 空白が一切ない式でも正しく切り分けられる *)
+(* 期待される出力: Ok [MINUS; LPAREN; INT 10; DIV; INT 2; RPAREN; EOF] *)
+let lex_test3 = lex "-(10/2)" ;;
+
+(* 不正な文字 '@' が含まれる場合は位置情報付きの Error になる *)
+(* 期待される出力: Error "Lex error: unexpected character '@' at position 3" *)
+let lex_test4 = lex "12 @ 3" ;;
+</pre>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<!-- 構成：LexerとParserを分離し、機能単位（四則演算 → 真偽値・比較 → if → 変数・let → 関数 → 組・リスト → match）でLexerとParserを往復して実装する。
+
+記述スタイル：第1章から let*、<|>、および result 型（('a * token list, string) result）を使用する。
+
+演算子と優先順位：優先順位ごとにパーサ関数を並べる。比較演算子（=, <, >）は左結合の連続を許容する。単項演算子はOCamlの仕様に合わせる。
+
+左括りだしとは、「同じ先頭トークン（接頭辞）から始まる複数の文法規則について、共通する先頭部分を1回だけ読み取り、枝分かれする地点まで進んだところで次のトークンを見て分岐する手法」で、これを採用する
+
+2章で文字の読み込みができるようになったら、演習課題としてmod演算子の追加を行う。
+-->
+
+<hr>    
+<a href="https://www.logic.cs.tsukuba.ac.jp/jikken/">トップ</a>,
+<a href="https://www.logic.cs.tsukuba.ac.jp/jikken/parse.html">前へ</a>,
+<a href="https://www.logic.cs.tsukuba.ac.jp/jikken/binding.html">次へ</a>.
+
+</body>
+</html>

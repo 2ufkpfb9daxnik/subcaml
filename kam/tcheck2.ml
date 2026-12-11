@@ -16,7 +16,7 @@ let rec lookup x env =
                   then v
                   else lookup x tl
 
-(* tcheck2 : exp -> ty *)
+(* tcheck2 : (string * ty) list -> exp -> ty *)
 let rec tcheck2 te e =
   match e with
   | Var (s) -> lookup s te 
