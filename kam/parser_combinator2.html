@@ -288,7 +288,10 @@ let lex s =
                   loop (pos + 1) (tok :: acc)
               | None -&gt;
                   (* 空白・数字・既知の記号のいずれでもない不正な文字 *)
-                  Error ("Lex error: unexpected character '" ^ String.make 1 c ^ "' at position " ^ string_of_int pos)
+                  Error ("Lex error: unexpected character '" 
+                            ^ String.make 1 c 
+                            ^ "' at position " 
+                            ^ string_of_int pos)
   in
   loop 0 []
 </pre>
