@@ -1,4 +1,4 @@
-(* 字句解析でよく使う関数 *)
+(* 字句解析 *)
 
 (* 文字の種類を判定する *)
 
@@ -94,3 +94,30 @@ let lex s =
                             ^ "' at position "
                             ^ string_of_int pos)
   in loop 0 []
+
+(* 構文解析 *)
+
+type exp =
+  | IntLit of int
+  | Plus of exp * exp
+  | Minus of exp * exp
+  | Times of exp * exp
+  | Div of exp * exp
+
+(* トークン列を受け取り、(解析結果 * 残りのトークン列)か、エラーメッセージを返す型 *)
+type 'a parser = token list -> ('a * token list, string) result
+
+(* トークンを消費せず、値 v をそのまま成功結果として返すパーサ *)
+(* return : 'a -> 'a parser *)
+let return v tokens = Ok (v, tokens)
+
+(* トークンを消費せず、エラーメッセージ msg を返して失敗するパーサ *)
+(* fail : string -> 'a parser *)
+let fail msg _tokens = Error msg
+
+(* パーサ p を実行し、成功したらその結果を関数 f に渡して次のパーサを実行する *)
+(* (let* ) : 'a parser -> ('a -> 'b parser) -> 'b parser *)
+let ( let* ) p f tokens =
+  match p tokens with
+  | Ok (v, rest) -> f v rest (* 成功したら、取り出した値 v を f に渡し、残りのリスト rest で続行する *)
+  | Error msg -> Error msg (* 失敗したら、それ以降の処理は行わずエラーメッセージをそのまま返す *)
