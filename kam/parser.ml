@@ -95,6 +95,9 @@ let lex s =
                             ^ string_of_int pos)
   in loop 0 []
 
+
+
+
 (* 構文解析 *)
 
 type exp =
@@ -121,3 +124,113 @@ let ( let* ) p f tokens =
   match p tokens with
   | Ok (v, rest) -> f v rest (* 成功したら、取り出した値 v を f に渡し、残りのリスト rest で続行する *)
   | Error msg -> Error msg (* 失敗したら、それ以降の処理は行わずエラーメッセージをそのまま返す *)
+
+(* パーサ p を実行し、失敗したらもとのトークン列のままパーサqを試す *)
+(* ( <|> ): 'a parser -> 'a parser -> 'a parser *)
+let ( <|> ) p q tokens =
+  match p tokens with
+  | Ok (v, rest) -> Ok (v, rest) (* 左側のパーサ p が成功したら、その結果をそのまま採用する *)
+  | Error _ -> q tokens (* 左側が失敗したら、もとのトークン列をそのまま右側のパーサへ渡して試す *)
+
+
+(*　1個のトークンを読み取る *)
+(* 指定したトークン expected が先頭にあれば消費して () を返し、なければエラーを返す *)
+(* expect : token -> unit parser *)
+let expect exptected tokens =
+  match tokens with
+  | tok :: rest ->
+    if tok = exptected
+      then Ok ((), rest) (* 期待したトークンと一致したので、() の残りのトークン列を返す *)
+      else Error ("Parse error: expected "
+                    ^ string_of_token exptected
+                    ^ " but got "
+                    ^ string_of_token tok)
+  | [] -> Error ("Parse error: expected "
+                    ^ string_of_token exptected
+                    ^ "but got empty input")
+
+(* 先頭のトークンが整数 INT n であれば、その数値 n と残りのトークン列を返す *)
+(* int_p : int parser *)
+let int_p tokens =
+  match tokens with
+  | INT n :: rest -> Ok (n, rest) (* 整数トークンから数値nを取り出し、残りのトークン列とともに返す *)
+  | tok :: _ -> Error ("Parse error: expected integer but got " (* 整数以外のトークンが来ているためエラーとを返す *)
+                          ^ string_of_token tok) 
+  | [] -> Error "Parse error: expected integer but got empty input" (* トークン列が空になっている場合 *)
+
+(* 整数トークンを読み取り、整数リテラルの抽象構文木 IntLit n を返す *)
+(* int_expr : exp parser *)
+let int_expr =
+  let* n = int_p in
+  return (IntLit n)
+
+(* 括弧で囲まれた式 ( e ) を解析する *)
+(* paren_expr : exp parser *)
+let rec paren_expr tokens =
+  (let* _ = expect LPAREN in
+   (* 開括弧の後ろにある式全体を解析する *)
+   let* e = plus_minus_expr in
+   (* 閉じ括弧を消費して、内側の構文木 e だけを返す*)
+   let* _ = expect RPAREN in
+   return e)
+    tokens
+
+(* 整数または括弧で囲まれた式を解析する *)
+(* primary_expr : exp parser *)
+and primary_expr tokens =
+  (int_expr <|> paren_expr) tokens
+
+(* 単項マイナス (-e) または整数・括弧式を解析する *)
+(* unary_expr : exp parser *)
+and unary_expr tokens =
+  ((let* _ = expect MINUS in
+    (* マイナス記号に続く式を読み取り、0 - e の形の抽象構文木を作る*)
+    let* e = unary_expr in
+    return (Minus (IntLit 0, e)))
+   <|>
+   (* 先頭にマイナス記号がなければ、通常の整数または括弧式として解析する *)
+   primary_expr)
+    tokens
+    
+(* かけ算・割り算を左結合で解析する *)
+(* times_div_expr : exp parser *)
+and times_div_expr tokens =
+  (* acc はこれまでに左側から組み立てた構文木 *)
+  let rec loop acc tokens =
+    (((let* _ = expect TIMES in
+       (* * に続く右辺の項を読み取り、Times (acc, right) を作って次へ進む *)
+       let* right = unary_expr in
+       loop (Times (acc, right)))
+      <|>
+      (let* _ = expect DIV in
+       (* / に続く右辺の項を読み取り、Div (acc, right) を作って次へ進む *)
+       let* right = unary_expr in
+       loop (Div (acc, right))))
+     <|>
+     (* 後ろに * も / も続いていなければ、これまでの構文木 acc を確定して返す *)
+     return acc)
+      tokens
+  in
+  (* まず左端の1項を読み取り、それを初期値として後続の演算子を畳み込む *)
+  (let* first = unary_expr in
+   loop first)
+    tokens
+
+(* 足し算・引き算を左結合で解析する *)
+(* plus_minus_expr : exp parser *)
+and plus_minus_expr tokens =
+  let rec loop acc tokens =
+    (((let* _ = expect PLUS in
+       let* right = times_div_expr in
+       loop (Plus (acc, right)))
+      <|>
+      (let* _ = expect MINUS in
+       let* right = times_div_expr in
+       loop (Minus (acc, right))))
+     <|>
+    return acc)
+     tokens
+  in
+  (let* first = times_div_expr in
+   loop first)
+    tokens

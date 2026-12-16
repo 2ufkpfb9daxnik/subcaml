@@ -78,7 +78,7 @@ Ok (Plus (IntLit 12, Times (IntLit 3, Minus (IntLit 4, IntLit 5))))
 </pre>
 
 <p>
-この例では、トークン列の並びから「乗算 <code>*</code> は加算 <code>+</code> より強く結合する」「括弧 <code>( ... )</code> で囲まれた減算 <code>4 - 5</code> が先に1つの部分木になる」という構造が解析され、対応する <code>exp</code> 型の木構造が構築される。括弧が閉じていない場合や演算子の右辺が欠けている場合など、文法に従わないトークン列に対しては <code>Error "..."</code> を返す。
+この例では、トークン列から「乗算 <code>*</code> は加算 <code>+</code> より強く結合する」「括弧 <code>( ... )</code> で囲まれた減算 <code>4 - 5</code> が先に1つの部分木になる」という構造が解析され、対応する <code>exp</code> 型の木構造が構築される。括弧が閉じていない場合や演算子の右辺が欠けている場合など、文法に従わないトークン列に対しては <code>Error "..."</code> を返す。
 </p>
 
 <h3>0-4. 実装の進め方</h3>
@@ -360,148 +360,75 @@ type exp =
   | Div of exp * exp      (* 割り算: e1 / e2 *)
 </pre>
 
-<h4>1-2-2. パーサの型と基本部品を作る</h4>
+<h4>1-2-2. パーサの型と基本部品を定義する</h4>
 
 <p>
-構文解析器を構成する各部品は、未処理のトークン列 <code>token list</code> を受け取り、解析に成功したか失敗したかを <code>result</code> 型で返す関数として実装する。解析に成功した場合は、読み取った値とまだ消費していない残りのトークン列のペアを <code>Ok</code> で包んで返す。構文の規則に合わず失敗した場合は、エラーメッセージを <code>Error</code> で包んで返す。
-</p>
-
-<p>
-解析に成功したときに取り出す値の型は、部品の役割ごとに異なる。例えば、整数トークンを読み取る部品は <code>int</code> 型の値を返し、式全体を解析する部品は抽象構文木を表す <code>exp</code> 型の値を返し、括弧のような記号を読み飛ばすだけの部品は意味のある値を持たない <code>unit</code> 型の値を返す。このように戻り値の型が部品ごとに変わるため、結果の型を型変数 <code>'a</code> で表し、関数型 <code>token list -&gt; ('a * token list, string) result</code> に <code>'a parser</code> という別名を定義する。これにより、異なる型の値を返す部品をすべて同じ枠組みで組み合わせて扱えるようになる。なお、<code>'a parser</code> は関数型の別名にすぎないため、パーサ <code>p</code> をトークン列 <code>tokens</code> に適用するときは通常の関数呼び出しと同じく <code>p tokens</code> と書ける。
+構文解析器は、字句解析器が作ったトークン列を受け取り、読み取った構文木などの値とまだ読んでいない残りのトークン列の組を返す関数として表現する。エラーが発生したときに位置や理由を伝えられるよう、戻り値には <code>result</code> 型を使う。この関数の型に <code>'a parser</code> という別名を付ける。
 </p>
 
 <pre>
-(* トークン列を受け取り、(解析結果 * 残りのトークン列) かエラーメッセージを返す型 *)
+(* パーサの型定義：トークン列を受け取り、結果値と残りのトークン列の組、またはエラー文字列を返す *)
 type 'a parser = token list -&gt; ('a * token list, string) result
 </pre>
 
-
 <p>
-型を定義したら、トークンを1つも消費しない2つの基本パーサ <code>return</code> と <code>fail</code> を作成する。<code>return v</code> は、第2引数として受け取ったトークン列を1つも消費せずにそのまま残し、値 <code>v</code> とペアにして成功結果として返す関数である。トークンを読まない <code>return</code> が必要になる理由は、複数の部品で読み取った値から構文木を組み立て、それを次のパーサ処理へ引き渡すためである。例えば足し算 <code>e1 + e2</code> を解析する際は、左辺の式 <code>e1</code>、記号 <code>+</code>、右辺の式 <code>e2</code> を順番に読み取ったあと、手元の値から <code>Plus (e1, e2)</code> という構文木を作る。このとき、単なる <code>exp</code> 型の値である <code>Plus (e1, e2)</code> をそのまま返すことはできず、直前の処理から残りのトークン列を受け取れる <code>exp parser</code> 型の関数として返さなければならない。<code>return (Plus (e1, e2))</code> のように第1引数だけを渡すと、残りのトークン列を受け取って <code>Ok (Plus (e1, e2), 残りのトークン列)</code> を返す関数が作られる。また、特定の記号があれば読み、なければ何もせず進むといった省略可能な構文において、何も消費せずに成功する選択肢を表す場面でも <code>return</code> を利用する。
+続いて、すべてのパーサの土台となる2つの基本部品 <code>return</code> と <code>fail</code> を定義する。<code>return v</code> は入力のトークン列を一切消費せず、指定された値 <code>v</code> をそのまま成功結果として返すパーサである。<code>fail msg</code> は入力を消費せず、常にエラーメッセージ <code>msg</code> を返すパーサである。
 </p>
 
 <pre>
-(* トークンを消費せず、値 v をそのまま成功結果として返すパーサ *)
+(* 入力を消費せず、常に値 v を成功結果として返すパーサ *)
 (* return : 'a -&gt; 'a parser *)
-let return v tokens = Ok (v, tokens)
-</pre>
+let return v tokens =
+  Ok (v, tokens)
 
-<p>
-もう1つの <code>fail msg</code> は、入力の内容に関わらず指定されたエラーメッセージ <code>msg</code> を返して失敗する関数である。先頭のトークンを調べた結果、どの文法規則にも当てはまらないと判明したときに、失敗の理由を明示して解析を打ち切るために利用する。
-</p>
-
-<pre>
-(* トークンを消費せず、エラーメッセージ msg を返して失敗するパーサ *)
+(* 入力を消費せず、常にエラーメッセージ msg を返すパーサ *)
 (* fail : string -&gt; 'a parser *)
-let fail msg _tokens = Error msg
-</pre>
-
-<h4>1-2-3. パーサをつなぐ演算子を作る</h4>
-
-<p>
-前節で定義した <code>'a parser</code> 型を持つ小さなパーサ同士を組み合わせて文法規則を表すために、2つの演算子を定義する。1つ目は、複数のパーサを順番に実行して結果を受け渡す束縛演算子 <code>let*</code> であり、2つ目は、あるパーサが失敗したときに別の候補へ切り替える選択演算子 <code>&lt;|&gt;</code> である。
-</p>
-
-<p>
-まず、複数のパーサを順番に実行する演算子 <code>let*</code> を定義する。演算子を定義する前に、パーサを順番に実行するとは具体的にどのようなデータ処理なのかを確認しておく。ここでは、入力文字列 <code>"1 + 2"</code> から作られたトークン列 <code>[INT 1; PLUS; INT 2; EOF]</code> を解析して足し算の構文木 <code>Plus (IntLit 1, IntLit 2)</code> を作る場面を考える。この解析は、3つの小さなパーサがリストの先頭から要素を1つずつ取り出し、残りのリストを次のパーサへ引き渡すことで進む。
-</p>
-
-<ol>
-<li>1つ目のパーサ <code>p1</code>（整数を読むパーサ）が、受け取ったリスト <code>[INT 1; PLUS; INT 2; EOF]</code> の先頭要素 <code>INT 1</code> を取り出して <code>IntLit 1</code> に変換し、<b>残りのリスト <code>[PLUS; INT 2; EOF]</code></b> とペアにして返す。</li>
-<li>2つ目のパーサ <code>p2</code>（記号 <code>+</code> を読むパーサ）が、1つ目から受け取った残りリストの先頭要素 <code>PLUS</code> を取り出し、<b>残りのリスト <code>[INT 2; EOF]</code></b> を返す。</li>
-<li>3つ目のパーサ <code>p3</code>（整数を読むパーサ）が、2つ目から受け取った残りリストの先頭要素 <code>INT 2</code> を取り出して <code>IntLit 2</code> に変換し、<b>残りのリスト <code>[EOF]</code></b> とペアにして返す。</li>
-<li>最後に、取り出した <code>IntLit 1</code> と <code>IntLit 2</code> から構文木 <code>Plus (IntLit 1, IntLit 2)</code> を組み立て、残りのリスト <code>[EOF]</code> とペアにして返す。</li>
-</ol>
-
-<p>
-前節までの知識だけを使い、残りのリストを手動で次の関数へ渡す形でこの処理を記述すると、次のようになる。この書き方は入れ子が深くなるため本番のコードでは採用しないが、パーサ同士がデータを引き渡す仕組みを確認するために示す。
-</p>
-
-<pre>
-(* 比較用の例：match の入れ子で残りのリストを手動で渡した場合（本番では採用しない） *)
-let parse_add_example tokens =
-  match p1 tokens with
-  | Ok (e1, rest1) -&gt;
-      (match p2 rest1 with
-       | Ok (_, rest2) -&gt;
-           (match p3 rest2 with
-            | Ok (e2, rest3) -&gt; Ok (Plus (e1, e2), rest3)
-            | Error msg -&gt; Error msg)
-       | Error msg -&gt; Error msg)
-  | Error msg -&gt; Error msg
+let fail msg tokens =
+  Error msg
 </pre>
 
 <p>
-上のコードでは、各段階で <code>Ok (値, 残りのリスト)</code> から取り出した残りのリスト <code>rest1</code> や <code>rest2</code> を次のパーサへ手動で渡し、途中で1つでも失敗したら <code>Error msg</code> を返して処理を打ち切っている。しかし、読む要素が3つあるだけで <code>match</code> が3重に入れ子になり、同じ <code>| Error msg -&gt; Error msg</code> を3回書く必要があり、文法全体の構造が見えにくくなる。
+ここで、コードの仮引数の数とコメントに書いた型注釈の対応を確認しておく。<code>return</code> の定義には <code>v</code> と <code>tokens</code> の2つの仮引数が書かれているが、型注釈は <code>'a -&gt; 'a parser</code> となっており、矢印が1つしかないように見える。これは、型エイリアス <code>'a parser</code> の中に <code>token list -&gt; ('a * token list, string) result</code> という関数型が折りたたまれているためである。OCaml では複数の引数を並べた関数定義は1引数関数の入れ子として扱われるため、<code>let return v tokens = Ok (v, tokens)</code> は <code>let return v = fun tokens -&gt; Ok (v, tokens)</code> と同じ意味になる。引数 <code>v</code> を受け取った時点で返される <code>fun tokens -&gt; Ok (v, tokens)</code> の型は <code>token list -&gt; ('a * token list, string) result</code> であり、これは <code>'a parser</code> と完全に同じ型である。以後の関数でも、<code>tokens</code> を最後の仮引数に書いていれば、その関数は結果として <code>'a parser</code> 型の値を返す。
+</p>
+
+<h4>1-2-3. パーサを組み合わせる演算子を定義する</h4>
+
+<p>
+小さなパーサを連結して大きな文法を組み立てるため、<b>順次実行</b>の演算子 <code>let*</code> と<b>選択</b>の演算子 <code>&lt;|&gt;</code> の2つを定義する。
 </p>
 
 <p>
-この「成功したら値と残りのリストを取り出して次の処理へ渡し、失敗したらエラーメッセージをそのまま返す」という決まりきった分岐を1箇所にまとめたものが、束縛演算子 <code>let*</code> である。
+1つ目の <code>( let* ) p f</code> は、まずパーサ <code>p</code> を実行し、成功したら取り出した値 <code>v</code> を関数 <code>f</code> に渡して次のパーサ <code>f v</code> を作り、残りのトークン列に対してそのパーサを実行する。途中で <code>p</code> が失敗した場合は、後続の <code>f</code> を呼ばずにエラーをそのまま返す。ここでも最後の引数として入力の <code>tokens</code> を受け取ることで、結果の型が <code>'b parser</code> になる。まず <code>p tokens</code> を呼び出して現在の入力を解析させ、<code>Ok (v, rest)</code> が返ってきたら、未消費の残りトークン列 <code>rest</code> を次のパーサ <code>(f v) rest</code> へ引き渡す。
+</p>
+
+<p>
+2つ目の <code>( &lt;|&gt; ) p1 p2</code> は、まず1つ目のパーサ <code>p1</code> を試し、成功すればその結果をそのまま返す。<code>p1</code> が失敗した場合は、入力を1つも消費していない元の状態から2つ目のパーサ <code>p2</code> を試す。<code>p1 tokens</code> が <code>Error _</code> を返したとき、途中のトークン列ではなく最初に受け取った <code>tokens</code> をそのまま <code>p2 tokens</code> に渡すことで、入力位置を巻き戻して別の構文候補を試せる。
 </p>
 
 <pre>
-(* パーサ p を実行し、成功したらその結果を関数 f に渡して次のパーサを実行する *)
+(* 1つ目のパーサ p を実行し、成功したらその結果を f に渡して次のパーサを実行する *)
 (* ( let* ) : 'a parser -&gt; ('a -&gt; 'b parser) -&gt; 'b parser *)
 let ( let* ) p f tokens =
   match p tokens with
-  | Ok (v, rest) -&gt;
-      (* 成功したら、取り出した値 v を f に渡し、残りのリスト rest で続行する *)
-      f v rest
-  | Error msg -&gt;
-      (* 失敗したら、それ以降の処理は行わずエラーメッセージをそのまま返す *)
-      Error msg
-</pre>
+  | Error msg -&gt; Error msg
+  | Ok (v, rest) -&gt; (f v) rest
 
-<p>
-この <code>let*</code> と前節の <code>return</code> を使うと、先ほど <code>match</code> を3重に書いていた比較用のコードは次のように平坦に書き直せる。残りのリストの引き渡しとエラー時の打ち切りはすべて <code>let*</code> の内部で自動的に行われるため、解析の手順だけを上から順に記述できる。
-</p>
-
-<pre>
-(* 比較用の例：let* と return を使って書き直した場合 *)
-let parse_add_example =
-  let* e1 = p1 in
-  let* _ = p2 in
-  let* e2 = p3 in
-  return (Plus (e1, e2))
-</pre>
-
-<p>
-なお、<code>let*</code> は OCaml 4.08 で導入された束縛演算子（binding operator）と呼ばれる特別な構文である。コンパイラは <code>let* x = p in body</code> という記述を見つけると、自動的に <code>( let* ) p (fun x -&gt; body)</code> という関数呼び出しへ変換して処理する。そのため、右辺の <code>p</code> が成功したときだけ、取り出された値 <code>x</code> と残りのトークン列が後続の <code>body</code> へ引き継がれる。
-</p>
-
-<p>
-この <code>let*</code> のように結果を取り出して次の処理へ渡す演算子は、関数型プログラミングでは一般に <code>bind</code>（バインド）と呼ばれる。型構成子 <code>'a parser</code>、関数 <code>return</code>、および演算子 <code>bind</code> の3つ組が単位元則と結合則を満たすとき、この構造は<b>モナド</b>（monad）と呼ばれる。本節のパーサはモナドの構造を備えており、残りのトークン列やエラーの受け渡しを <code>return</code> と <code>let*</code> に閉じ込めることで、構文規則の記述だけを表面に取り出している。
-</p>
-
-<p>
-次に、複数の文法規則のどれか1つに当てはまるかを試す選択演算子 <code>&lt;|&gt;</code> を定義する。式の先頭には、整数リテラルが来る場合と、開き括弧 <code>(</code> で始まる式が来る場合のように、複数の候補が存在する場面がある。このとき、まず左側のパーサ <code>p</code> にトークン列 <code>tokens</code> を渡して実行し、成功すればその結果をそのまま返す。<code>p</code> が失敗した場合に限り、先頭要素を1つも取り出していない元のトークン列 <code>tokens</code> をそのまま右側のパーサ <code>q</code> に渡して解析をやり直す。
-</p>
-
-<pre>
-(* パーサ p を試し、失敗したら元のトークン列のままパーサ q を試す *)
+(* 1つ目のパーサ p1 を試し、失敗したら元のトークン列のまま p2 を試す *)
 (* ( &lt;|&gt; ) : 'a parser -&gt; 'a parser -&gt; 'a parser *)
-let ( &lt;|&gt; ) p q tokens =
-  match p tokens with
-  | Ok (v, rest) -&gt;
-      (* 左側のパーサ p が成功したら、その結果をそのまま採用する *)
-      Ok (v, rest)
-  | Error _ -&gt;
-      (* 左側が失敗したら、元のトークン列 tokens をそのまま右側へ渡して試す *)
-      q tokens
+let ( &lt;|&gt; ) p1 p2 tokens =
+  match p1 tokens with
+  | Ok (v, rest) -&gt; Ok (v, rest)
+  | Error _ -&gt; p2 tokens
 </pre>
-
-<p>
-ここで用いている <code>let ( &lt;|&gt; )</code> は、記号列を括弧で囲んで定義することで、2つの値の間にはさんで使う中置演算子を自作する OCaml の機能である。これにより、2つのパーサ <code>p</code> と <code>q</code> を <code>p &lt;|&gt; q</code> の形で並べて記述できる。
-</p>
 
 <h4>1-2-4. 1個のトークンを読み取る部品を作る</h4>
 
 <p>
-前節までで、パーサの型と組み合わせるための演算子が揃った。ここからは、実際にトークン列の先頭をパターンマッチで調べ、1個のトークンを取り出して残りのリストを返す具体的な部品を作成する。この章の文法で必要になる最小部品は、指定した記号や終端トークンを1個読み取る <code>expect</code> と、整数トークンから数値を取り出す <code>int_p</code> の2つである。
+前節までで、パーサの型と組み合わせるための演算子が揃った。ここからは、実際にトークン列の先頭をパターンマッチで調べ、1個のトークンを取り出して残りのリストを返す具体的な部品を作成する。この章の文法で必要になる最小部品は、指定した記号や終端トークンを1個読み取る <code>expect</code> と、整数トークンから数値を取り出す <code>int_p</code> の2つである。どちらも最後の仮引数として未処理のトークン列 <code>tokens</code> を直接受け取り、結果として <code>unit parser</code> および <code>int parser</code> 型の関数になる。
 </p>
 
 <p>
-まず、演算子 <code>+</code> や括弧 <code>(</code> のように、決まった種類のトークンが先頭にあることを確かめて読み飛ばす関数 <code>expect</code> を定義する。記号そのものは構文木のデータとして保持する必要がないため、一致した場合は意味のある値を持たない <code>()</code> と残りのトークン列をペアにして返す。先頭に別のトークンが来ていた場合やリストが空だった場合は、<code>1-1-3</code> で定義した <code>string_of_token</code> を使って期待していたトークンと実際のトークンを文字列化し、<code>Error</code> を返す。
+まず、演算子 <code>+</code> や括弧 <code>(</code> のように、決まった種類のトークンが先頭にあることを確かめて読み飛ばす関数 <code>expect</code> を定義する。<code>expect expected tokens</code> は、受け取ったトークン列 <code>tokens</code> の先頭要素 <code>tok</code> が期待するトークン <code>expected</code> と等しいかを調べる。記号そのものは構文木のデータとして保持する必要がないため、一致した場合は意味のある値を持たない <code>()</code> と残りのトークン列 <code>rest</code> をペアにして <code>Ok ((), rest)</code> を返す。先頭に別のトークンが来ていた場合やリストが空だった場合は、<code>1-1-3</code> で定義した <code>string_of_token</code> を使って期待していたトークンと実際のトークンを文字列化し、<code>Error</code> を返す。
 </p>
 
 <pre>
@@ -528,7 +455,7 @@ let expect expected tokens =
 </pre>
 
 <p>
-次に、整数リテラルを表すトークン <code>INT n</code> を読み取り、その中の整数値 <code>n</code> を取り出すパーサ <code>int_p</code> を定義する。<code>expect</code> は決まった1種類のトークンと一致するかを調べるだけだが、<code>INT n</code> は <code>INT 1</code> や <code>INT 42</code> のように保持している数値が入力ごとに異なるため、専用のパターンマッチで数値 <code>n</code> を取り出して <code>int parser</code> として返す。
+次に、整数リテラルを表すトークン <code>INT n</code> を読み取り、その中の整数値 <code>n</code> を取り出すパーサ <code>int_p</code> を定義する。<code>expect</code> は決まった1種類のトークンと一致するかを調べるだけだが、<code>INT n</code> は <code>INT 1</code> や <code>INT 42</code> のように保持している数値が入力ごとに異なるため、引数 <code>tokens</code> に対する専用のパターンマッチで数値 <code>n</code> を取り出し、残りのトークン列 <code>rest</code> とともに返す。先頭が整数以外のトークンだった場合やトークン列が空だった場合は、<code>expect</code> と同様に原因を示す文字列を <code>Error</code> で返す。
 </p>
 
 <pre>
@@ -550,11 +477,11 @@ let int_p tokens =
 <h4>1-2-5. 整数と括弧で囲まれた式を解析する</h4>
 
 <p>
-四則演算の式を構成する要素のうち、演算子よりも優先してまとまる最も小さな単位は、<b>整数</b>と<b>括弧で囲まれた式</b>の2種類である。ここでは、これらを解析する3つの関数 <code>int_expr</code>、<code>paren_expr</code>、<code>primary_expr</code> を順に定義する。
+前節で作成した <code>expect</code> と <code>int_p</code> を使い、ここからは実際に抽象構文木 <code>exp</code> を組み立てるパーサを順に作っていく。四則演算の式を構成する要素のうち、演算子よりも優先してまとまる最も小さな単位は、<b>整数</b>と<b>括弧で囲まれた式</b>の2種類である。ここでは、これらを解析する3つの関数 <code>int_expr</code>、<code>paren_expr</code>、<code>primary_expr</code> を定義する。
 </p>
 
 <p>
-まず、整数トークンから整数の抽象構文木を作る <code>int_expr</code> を定義する。前節で作った <code>int_p</code> は <code>int</code> 型の数値を返すが、式の構文木として扱うには <code>exp</code> 型の値 <code>IntLit n</code> に包む必要がある。<code>let*</code> で <code>int_p</code> から整数値 <code>n</code> を取り出し、<code>return (IntLit n)</code> で抽象構文木の形にして返す。
+まず、整数トークンから整数の抽象構文木を作る <code>int_expr</code> を定義する。前節で作った <code>int_p</code> は <code>int</code> 型の数値を返すが、式の構文木として扱うには <code>exp</code> 型の値 <code>IntLit n</code> に包む必要がある。<code>let*</code> で <code>int_p</code> から整数値 <code>n</code> を取り出し、<code>return (IntLit n)</code> で抽象構文木の形にして返す。<code>int_expr</code> は自分自身や後の関数を呼び出す再帰定義ではないため、定義の時点で右辺の <code>let*</code> をそのまま評価して <code>exp parser</code> 型の関数値を作れる。したがって、<code>int_expr</code> には仮引数 <code>tokens</code> を書く必要がない。
 </p>
 
 <pre>
@@ -570,7 +497,11 @@ let int_expr =
 </p>
 
 <p>
-括弧の内側には <code>(1 + 2)</code> のように足し算や引き算を含む式全体が入るため、<code>paren_expr</code> は <code>1-2-7</code> で定義する最も優先順位の低い式パーサ <code>plus_minus_expr</code> を呼び出す。一方で <code>plus_minus_expr</code> は最終的に整数または括弧で囲まれた式のパーサを呼び出すため、これらは互いに呼び出し合う<b>相互再帰</b>になる。OCaml で相互再帰の関数群を定義するときは、最初の関数を <code>let rec</code> で始め、続く関数を <code>and</code> でつなげる。したがって、ここからの <code>paren_expr</code> と <code>primary_expr</code>、および続く <code>1-2-6</code>・<code>1-2-7</code> の関数は、すべて <code>let rec</code> と <code>and</code> で連結した1つの塊として記述する。また、OCaml では <code>let rec</code> の右辺に <code>let*</code> や <code>&lt;|&gt;</code> を使った式をそのまま書くと値再帰の制限によりコンパイルエラーになるため、<code>let rec paren_expr tokens = ( ... ) tokens</code> のように引数 <code>tokens</code> を明示した関数定義の形で記述する。
+括弧の内側には <code>(1 + 2)</code> のように足し算や引き算を含む式全体が入るため、<code>paren_expr</code> は <code>1-2-7</code> で定義する最も優先順位の低い式パーサ <code>plus_minus_expr</code> を呼び出す。一方で <code>plus_minus_expr</code> は最終的に整数または括弧で囲まれた式のパーサを呼び出すため、これらは互いに呼び出し合う<b>相互再帰</b>になる。OCaml で相互再帰の関数群を定義するときは、最初の関数を <code>let rec</code> で始め、続く関数を <code>and</code> でつなげる。したがって、ここからの <code>paren_expr</code> と <code>primary_expr</code>、および続く <code>1-2-6</code>・<code>1-2-7</code> の関数は、すべて <code>let rec</code> と <code>and</code> で連結した1つの塊として記述する。
+</p>
+
+<p>
+また、ここからの相互再帰関数では、<code>int_expr</code> とは異なり <code>let rec paren_expr tokens = ( ... ) tokens</code> のように仮引数 <code>tokens</code> を明示し、組み立てたパーサの末尾で <code>tokens</code> を渡す形で記述する。OCaml は <code>let</code> で変数を定義した瞬間に右辺の式を実行してしまう言語であるため、仮に <code>tokens</code> を書かずに <code>let rec paren_expr = let* _ = expect LPAREN in ...</code> と書くと、定義した瞬間に右辺の関数 <code>( let* )</code> が呼び出され、まだ定義が完了していない <code>plus_minus_expr</code> の値を参照しようとしてコンパイルエラーになる（OCaml では <code>let rec</code> の右辺に関数呼び出しの結果を直接書くことができない）。仮引数 <code>tokens</code> を書いて <code>fun tokens -&gt; ( ... ) tokens</code> の形にしておけば、定義の時点では関数を作るだけで中身を実行せず、実際にトークン列が渡されたときに初めて <code>let*</code> と <code>plus_minus_expr</code> が実行されるため、エラーを回避できる。
 </p>
 
 <pre>
@@ -578,14 +509,16 @@ let int_expr =
 (* paren_expr : exp parser *)
 let rec paren_expr tokens =
   (let* _ = expect LPAREN in
+   (* 開き括弧の後ろにある式全体を解析する *)
    let* e = plus_minus_expr in
+   (* 閉じ括弧を消費して、内側の構文木 e だけを返す *)
    let* _ = expect RPAREN in
    return e)
     tokens
 </pre>
 
 <p>
-最後に、これら2つのどちらか一方を解析する <code>primary_expr</code> を定義する。選択演算子 <code>&lt;|&gt;</code> を使い、まず先頭が整数であるかを <code>int_expr</code> で試し、整数でなければ元のトークン列のまま <code>paren_expr</code> で括弧で囲まれた式を試す。先ほどの <code>paren_expr</code> と相互再帰のまとまりに含めるため、<code>and</code> でつなげて定義する。
+最後に、これら2つのどちらか一方を解析する <code>primary_expr</code> を定義する。選択演算子 <code>&lt;|&gt;</code> を使い、まず先頭が整数であるかを <code>int_expr</code> で試し、整数でなければ元のトークン列のまま <code>paren_expr</code> で括弧で囲まれた式を試す。先ほどの <code>paren_expr</code> と相互再帰のまとまりに含めるため <code>and</code> でつなげ、<code>let rec</code> の右辺で関数呼び出しが即座に実行されるのを防ぐために <code>tokens</code> を受け取って <code>(int_expr &lt;|&gt; paren_expr) tokens</code> の形で呼び出す。
 </p>
 
 <pre>
@@ -606,7 +539,7 @@ and primary_expr tokens =
 </p>
 
 <p>
-前節の <code>paren_expr</code> と <code>primary_expr</code> から続く相互再帰の定義の一部であるため、ここでも <code>and</code> でつなぎ、引数 <code>tokens</code> を明示して記述する。
+前節の <code>paren_expr</code> と <code>primary_expr</code> から続く相互再帰の定義の一部であり、かつ内部で <code>let*</code> と <code>&lt;|&gt;</code> を使って自分自身を呼び出しているため、ここでも <code>and</code> でつなぎ、定義時に右辺の関数呼び出しが実行されないよう <code>tokens</code> を受け取って末尾で適用する。
 </p>
 
 <pre>
@@ -614,9 +547,12 @@ and primary_expr tokens =
 (* unary_expr : exp parser *)
 and unary_expr tokens =
   ((let* _ = expect MINUS in
+    (* マイナス記号に続く式を読み取り、0 - e の形の抽象構文木を作る *)
     let* e = unary_expr in
     return (Minus (IntLit 0, e)))
-   &lt;|&gt; primary_expr)
+   &lt;|&gt;
+   (* 先頭にマイナス記号がなければ、通常の整数または括弧式として解析する *)
+   primary_expr)
     tokens
 </pre>
 
@@ -635,7 +571,7 @@ and unary_expr tokens =
 </p>
 
 <p>
-前節までの <code>paren_expr</code>・<code>primary_expr</code>・<code>unary_expr</code> と同じ相互再帰のまとまりに含めるため、<code>and</code> でつなげて <code>times_div_expr</code> を定義する。
+ここでは <code>tokens</code> を2箇所で明示して記述する。1箇所目は外側の <code>and times_div_expr tokens = ... tokens</code> であり、前節までと同じく相互再帰の定義時に右辺の関数呼び出しが実行されるのを防ぐためである。2箇所目は内側の補助関数 <code>let rec loop acc tokens = ( ... ) tokens</code> である。<code>loop</code> 自身も <code>let rec</code> による再帰関数であり、その右辺で <code>let*</code> と <code>&lt;|&gt;</code> を使って自分自身を呼び出しているため、<code>tokens</code> を引数に書かないと <code>let rec</code> の右辺に関数呼び出しを直接書いたことになりコンパイルエラーになる。<code>tokens</code> を明示しておくことで、<code>loop acc</code> が呼び出されたときに初めて後続の演算子の解析が実行される。
 </p>
 
 <pre>
@@ -645,21 +581,26 @@ and times_div_expr tokens =
   (* acc はこれまでに左側から組み立てた構文木 *)
   let rec loop acc tokens =
     (((let* _ = expect TIMES in
-       let* rhs = unary_expr in
-       loop (Times (acc, rhs)))
+       (* * に続く右辺の項を読み取り、Times (acc, right) を作って次へ進む *)
+       let* right = unary_expr in
+       loop (Times (acc, right)))
       &lt;|&gt;
       (let* _ = expect DIV in
-       let* rhs = unary_expr in
-       loop (Div (acc, rhs))))
-     &lt;|&gt; return acc)
+       (* / に続く右辺の項を読み取り、Div (acc, right) を作って次へ進む *)
+       let* right = unary_expr in
+       loop (Div (acc, right))))
+     &lt;|&gt;
+     (* 後ろに * も / も続いていなければ、これまでの構文木 acc を確定して返す *)
+     return acc)
       tokens
   in
+  (* まず左端の1項を読み取り、それを初期値として後続の演算子を畳み込む *)
   (let* first = unary_expr in
    loop first)
     tokens
 </pre>
 
-<h5>演習 足し算と引き算のパーサを実装する</h5>
+<h5>演習問題 1-1：足し算と引き算のパーサを実装する</h5>
 
 <p>
 上の <code>times_div_expr</code> を参考にして、足し算と引き算を左結合で解析する関数 <code>plus_minus_expr</code> を実装せよ。次の条件を満たすように記述すること。
@@ -667,8 +608,9 @@ and times_div_expr tokens =
 
 <ul>
 <li><code>1-2-5</code> の <code>paren_expr</code> から呼び出せるよう、<code>times_div_expr</code> の直後に <code>and plus_minus_expr tokens = ...</code> の形で連結する。</li>
+<li>外側の <code>plus_minus_expr</code> と内側の <code>loop</code> の両方で、<code>let rec</code> の右辺に関数呼び出しを直接書くことによるコンパイルエラーを防ぐために <code>tokens</code> を引数に取り、組み立てたパーサの末尾に適用する。</li>
 <li>各項の読み取りには <code>unary_expr</code> ではなく、1段階優先順位の高い <code>times_div_expr</code> を使用する。</li>
-<li>トークン <code>PLUS</code> を読んだ場合は <code>Plus (acc, rhs)</code>、トークン <code>MINUS</code> を読んだ場合は <code>Minus (acc, rhs)</code> を左側から順に組み立てる。</li>
+<li>トークン <code>PLUS</code> を読んだ場合は <code>Plus (acc, right)</code>、トークン <code>MINUS</code> を読んだ場合は <code>Minus (acc, right)</code> を左側から順に組み立てる。</li>
 </ul>
 
 <details>
@@ -678,17 +620,23 @@ and times_div_expr tokens =
 (* 足し算・引き算を左結合で解析する *)
 (* plus_minus_expr : exp parser *)
 and plus_minus_expr tokens =
+  (* acc はこれまでに左側から組み立てた構文木 *)
   let rec loop acc tokens =
     (((let* _ = expect PLUS in
-       let* rhs = times_div_expr in
-       loop (Plus (acc, rhs)))
+       (* + に続く右辺の項を読み取り、Plus (acc, right) を作って次へ進む *)
+       let* right = times_div_expr in
+       loop (Plus (acc, right)))
       &lt;|&gt;
       (let* _ = expect MINUS in
-       let* rhs = times_div_expr in
-       loop (Minus (acc, rhs))))
-     &lt;|&gt; return acc)
+       (* - に続く右辺の項を読み取り、Minus (acc, right) を作って次へ進む *)
+       let* right = times_div_expr in
+       loop (Minus (acc, right))))
+     &lt;|&gt;
+     (* 後ろに + も - も続いていなければ、これまでの構文木 acc を確定して返す *)
+     return acc)
       tokens
   in
+  (* まず左端の1項を読み取り、それを初期値として後続の演算子を畳み込む *)
   (let* first = times_div_expr in
    loop first)
     tokens
@@ -699,11 +647,11 @@ and plus_minus_expr tokens =
 <h4>1-2-8. 構文解析器の本体と動作確認</h4>
 
 <p>
-ここまでで、式のすべての構文要素を解析するパーサが完成した。最後に、文字列を受け取って抽象構文木を返す関数 <code>parse</code> を仕上げ、いくつかのテスト式で動作を確かめる。
+ここまでで、式のすべての構文要素を解析するパーサが完成した。最後に、入力文字列 <code>s</code> を受け取って字句解析と構文解析を連続して実行し、抽象構文木を返す関数 <code>parse</code> を仕上げて動作を確かめる。
 </p>
 
 <p>
-<code>parse</code> を実装する際は、式全体を解析する <code>plus_minus_expr</code> を呼んだあとに、続けて <code>expect EOF</code> を呼び出してトークン列の終端まで読み切ったことを必ず確認する。もし <code>plus_minus_expr</code> だけを実行すると、<code>"1 + 2 )"</code> のような誤った入力に対しても、先頭の <code>1 + 2</code> だけを読み取って成功と判定し、余分な閉じ括弧 <code>RPAREN</code> を未処理のまま残してしまう。<code>expect EOF</code> をつなげておくことで、式の後ろに余計なトークンが残っている場合も確実に構文エラーとして検出できる。
+<code>parse s</code> の内部では、まず <code>1-1</code> で実装した <code>lex s</code> を呼び出して文字列をトークン列 <code>tokens</code> へ変換する。<code>lex s</code> が <code>Ok tokens</code> を返したら、式全体を解析する <code>plus_minus_expr</code> と終端トークンを確認する <code>expect EOF</code> をつなげたパーサ <code>full_parser</code> を組み立て、<code>full_parser tokens</code> としてトークン列を渡す。もし <code>plus_minus_expr</code> だけを実行すると、<code>"1 + 2 )"</code> のような誤った入力に対しても、先頭の <code>1 + 2</code> だけを読み取って成功と判定し、余分な閉じ括弧 <code>RPAREN</code> を未処理のまま残してしまう。<code>expect EOF</code> をつなげておくことで、式の後ろに余計なトークンが残っている場合も確実に構文エラーとして検出できる。
 </p>
 
 <pre>
@@ -712,18 +660,22 @@ and plus_minus_expr tokens =
 let parse s =
   match lex s with
   | Error msg -&gt;
-      (* 字句解析で不正な文字が見つかった場合はそのエラーを返す *)
+      (* 字句解析で不正な文字が見つかった場合はそのエラーをそのまま返す *)
       Error msg
   | Ok tokens -&gt;
-      (* 式全体を解析し、末尾の EOF まで過不足なく消費できたかを確認する *)
+      (* 式全体を解析し、末尾の EOF まで過不足なく消費できたかを確認するパーサ *)
       let full_parser =
         let* e = plus_minus_expr in
         let* _ = expect EOF in
         return e
       in
       match full_parser tokens with
-      | Ok (e, _) -&gt; Ok e
-      | Error msg -&gt; Error msg
+      | Ok (e, _) -&gt;
+          (* すべてのトークンを正しく消費できたので構文木 e を返す *)
+          Ok e
+      | Error msg -&gt;
+          (* 構文エラーまたは末尾に余分なトークンが残っている場合 *)
+          Error msg
 </pre>
 
 <p>
@@ -743,11 +695,12 @@ let rec string_of_exp e =
 </pre>
 
 <p>
-最後に、正常に解析できる式とエラーになる式の両方を渡して動作を確認する。かけ算の優先順位、括弧による順序の変更、左結合性、単項マイナス、および余分なトークンや演算子の連続によるエラーが期待通りに判定されるかを確かめる。
+最後に、正常に解析できる式とエラーになる式の両方を渡して動作を確認する。かけ算の優先順位、括弧による順序の変更、左結合性、単項マイナス、および演算子の連続や余分なトークンによるエラーが期待通りに判定されるかを確かめる。
 </p>
 
 <pre>
 (* 動作確認用のテスト関数 *)
+(* test_parse : string -&gt; unit *)
 let test_parse s =
   match parse s with
   | Ok e -&gt;
@@ -760,10 +713,9 @@ let () =
   test_parse "(1 + 2) * 3";   (* 括弧の確認: ((1 + 2) * 3) *)
   test_parse "10 - 3 - 2";    (* 左結合の確認: ((10 - 3) - 2) *)
   test_parse "-1 * 2";        (* 単項マイナスの確認: ((0 - 1) * 2) *)
-  test_parse "1 + * 2";       (* 構文エラーの確認 *)
-  test_parse "1 + 2 )"        (* 末尾の余分なトークンの確認 *)
+  test_parse "1 + * 2";       (* 構文エラーの確認: Parse error: expected integer but got TIMES *)
+  test_parse "1 + 2 )"        (* 末尾の余分なトークンの確認: Parse error: expected EOF but got RPAREN *)
 </pre>
-
 
 
 
