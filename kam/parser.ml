@@ -195,42 +195,64 @@ and unary_expr tokens =
 (* かけ算・割り算を左結合で解析する *)
 (* times_div_expr : exp parser *)
 and times_div_expr tokens =
-  (* acc はこれまでに左側から組み立てた構文木 *)
-  let rec loop acc tokens =
+  (* e1 はこれまでに左側から組み立てた構文木 *)
+  let rec loop e1 tokens =
     (((let* _ = expect TIMES in
-       (* * に続く右辺の項を読み取り、Times (acc, right) を作って次へ進む *)
-       let* right = unary_expr in
-       loop (Times (acc, right)))
+       (* * に続く右辺の項 e2 を読み取り、Times (e1, e2) を作って次へ進む *)
+       let* e2 = unary_expr in
+       loop (Times (e1, e2)))
       <|>
       (let* _ = expect DIV in
-       (* / に続く右辺の項を読み取り、Div (acc, right) を作って次へ進む *)
-       let* right = unary_expr in
-       loop (Div (acc, right))))
+       (* / に続く右辺の項を読み取り、Div (e1, e2) を作って次へ進む *)
+       let* e2 = unary_expr in
+       loop (Div (e1, e2))))
      <|>
      (* 後ろに * も / も続いていなければ、これまでの構文木 acc を確定して返す *)
-     return acc)
+     return e1)
       tokens
   in
   (* まず左端の1項を読み取り、それを初期値として後続の演算子を畳み込む *)
-  (let* first = unary_expr in
-   loop first)
+  (let* e1 = unary_expr in
+   loop e1)
     tokens
 
 (* 足し算・引き算を左結合で解析する *)
 (* plus_minus_expr : exp parser *)
 and plus_minus_expr tokens =
-  let rec loop acc tokens =
+  let rec loop e1 tokens =
     (((let* _ = expect PLUS in
-       let* right = times_div_expr in
-       loop (Plus (acc, right)))
+       let* e2 = times_div_expr in
+       loop (Plus (e1, e2)))
       <|>
       (let* _ = expect MINUS in
-       let* right = times_div_expr in
-       loop (Minus (acc, right))))
+       let* e2 = times_div_expr in
+       loop (Minus (e1, e2))))
      <|>
-    return acc)
+    return e1)
      tokens
   in
-  (let* first = times_div_expr in
-   loop first)
+  (let* e1 = times_div_expr in
+   loop e1)
     tokens
+
+
+(* 文字列を字句解析・構文解析し、抽象構文木を返す *)
+(* parse : token list -> (exp, string) result *)
+let parse tokens =
+  (* 式全体を解析し、末尾の EOF まで過不足無く消費できたかを確認するパーサ *)
+  let full_parser =
+    let* e = plus_minus_expr in
+    let* _ = expect EOF in
+    return e
+  in
+  match full_parser tokens with
+  | Ok (e, _) -> Ok e (* 全てのトークンを正しく消費できたので構文木 e を返す *)
+  | Error msg -> Error msg (* 構文エラーまたは末尾に余分なトークンが残っている場合 *)
+
+(* 文字列を字句解析してから構文解析し、抽象構文木を返す *)
+(* parse_string : string -> (exp, string) result *)
+let parse_string s =
+  match lex s with
+  | Error msg -> Error msg (* 字句解析で不正な文字が見つかった場合はそのエラーをそのまま返す *)
+  | Ok tokens -> parse tokens
+  
