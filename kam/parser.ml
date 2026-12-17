@@ -2,7 +2,7 @@
 
 (* 文字の種類を判定する *)
 
-(* is_sapce : char -> bool *)
+(* is_space : char -> bool *)
 let is_space c =
   c = ' ' || c = '\t' || c = '\n' || c = '\r'
 
@@ -10,12 +10,18 @@ let is_space c =
 let is_digit c =
   '0' <= c && c <= '9'
 
+(* is_alpha : char -> bool *)
+let is_alpha c =
+  ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c = '_'
+
+(* is_alnum : char -> bool *)
+let is_alnum c = is_alpha c || is_digit c
 
 (* 連続する数字を整数にまとめる *)
 
 (* 位置 pos から連続する数字を読み取り、
  * 読み取った整数値と次に読み取りをはじめる位置の組を返す
- * read_int : string -> int -> int * int *)
+ * read_int : string -> int -> int -> int * int *)
 let read_int s len pos =
   (* 数字が途切れる位置を探す *)
   let rec find_end i =
@@ -28,6 +34,21 @@ let read_int s len pos =
   let num_str = String.sub s pos (next_pos - pos) in
   (int_of_string num_str, next_pos)
 
+(* 位置 pos から連続する英数字・アンダースコアを読み取り、
+ * 読み取った単語と次に読み取りをはじめる位置の組を返す
+ * read_word : string -> int -> int -> string * int *)
+let read_word s len pos =
+  (* 英数字・アンダースコアが途切れる位置を探す *)
+  let rec find_end i =
+    if i < len && is_alnum s.[i]
+      then find_end (i + 1)
+      else i
+  in
+  let next_pos = find_end pos in
+  (* 切り出した部分文字列を単語として返す *)
+  let word = String.sub s pos (next_pos - pos) in
+  (word, next_pos)
+
 
 (* トークンの型を定義する *)
 type token =
@@ -38,19 +59,25 @@ type token =
   | DIV           (* / *)
   | LPAREN        (* ( *)
   | RPAREN        (* ) *)
+  | TRUE
+  | FALSE
+  | EQ
   | EOF           (* 入力の終端 *)
 
 (* string_of_token : token -> string *)
 let string_of_token t =
   match t with
-  | INT n -> string_of_int n
-  | PLUS -> "+"
-  | MINUS -> "-"
-  | TIMES -> "*"
-  | DIV -> "/"
+  | INT n  -> string_of_int n
+  | PLUS   -> "+"
+  | MINUS  -> "-"
+  | TIMES  -> "*"
+  | DIV    -> "/"
   | LPAREN -> "("
   | RPAREN -> ")"
-  | EOF -> "EOF"
+  | TRUE   -> "true"
+  | FALSE  -> "false"
+  | EQ     -> "="
+  | EOF    -> "EOF"
 
 
 (* 文字列全体を先頭から走査する *)
@@ -65,7 +92,16 @@ let token_of_char c =
   | '/' -> Some DIV
   | '(' -> Some LPAREN
   | ')' -> Some RPAREN
+  | '=' -> Some EQ
   | _   -> None
+
+(* 単語を対応するトークンに変換する *)
+(* token_of_word : string -> token option *)
+let token_of_word w = 
+  match w with
+  | "true" -> Some TRUE
+  | "false" -> Some FALSE
+  | _ -> None
 
 (* 文字列全体を先頭から走査し、トークンのリストに変換する *)
 (* lex : string -> (token list, string) result *)
@@ -73,7 +109,7 @@ let lex s =
   let len = String.length s in
   (* pos: 現在の読み取り位置、acc: 読み取ったトークンを逆順に貯めるリスト *)
   let rec loop pos acc =
-    if pos >= len
+    if len <= pos
       then Ok (List.rev (EOF :: acc)) (* 文字列の末尾に達したので、終端トークンEOFを加えて順序をもとに戻す *)
       else
         let c = s.[pos] in
@@ -136,18 +172,18 @@ let ( <|> ) p q tokens =
 (*　1個のトークンを読み取る *)
 (* 指定したトークン expected が先頭にあれば消費して () を返し、なければエラーを返す *)
 (* expect : token -> unit parser *)
-let expect exptected tokens =
+let expect expected tokens =
   match tokens with
   | tok :: rest ->
-    if tok = exptected
+    if tok = expected
       then Ok ((), rest) (* 期待したトークンと一致したので、() の残りのトークン列を返す *)
       else Error ("Parse error: expected "
-                    ^ string_of_token exptected
+                    ^ string_of_token expected
                     ^ " but got "
                     ^ string_of_token tok)
   | [] -> Error ("Parse error: expected "
-                    ^ string_of_token exptected
-                    ^ "but got empty input")
+                    ^ string_of_token expected
+                    ^ " but got empty input")
 
 (* 先頭のトークンが整数 INT n であれば、その数値 n と残りのトークン列を返す *)
 (* int_p : int parser *)
@@ -207,7 +243,7 @@ and times_div_expr tokens =
        let* e2 = unary_expr in
        loop (Div (e1, e2))))
      <|>
-     (* 後ろに * も / も続いていなければ、これまでの構文木 acc を確定して返す *)
+     (* 後ろに * も / も続いていなければ、これまでの構文木 e1 を確定して返す *)
      return e1)
       tokens
   in
@@ -236,7 +272,7 @@ and plus_minus_expr tokens =
     tokens
 
 
-(* 文字列を字句解析・構文解析し、抽象構文木を返す *)
+(* 文字列を構文解析し、抽象構文木を返す *)
 (* parse : token list -> (exp, string) result *)
 let parse tokens =
   (* 式全体を解析し、末尾の EOF まで過不足無く消費できたかを確認するパーサ *)
@@ -255,4 +291,3 @@ let parse_string s =
   match lex s with
   | Error msg -> Error msg (* 字句解析で不正な文字が見つかった場合はそのエラーをそのまま返す *)
   | Ok tokens -> parse tokens
-  

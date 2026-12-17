@@ -97,7 +97,9 @@ Ok (Plus (IntLit 12, Times (IntLit 3, Minus (IntLit 4, IntLit 5))))
 <li>パターンと <code>match</code> 式</li>
 </ol>
 
+
 <hr>
+
 
 <h2 id="sec-arith">1. 整数と四則演算</h2>
 
@@ -238,7 +240,7 @@ let string_of_token t =
 </p>
 
 <ul>
-<li><b>末尾に到達した場合（<code>pos &gt;= len</code>）：</b>入力の終わりを表す <code>EOF</code> を <code>acc</code> に追加し、<code>List.rev</code> でリストの順序を元に戻して <code>Ok</code> で包んで返す。リストの末尾への追加は要素数に比例して遅くなるため、走査中は先頭への追加で逆順に溜めておき、最後に1回だけ <code>List.rev</code> で反転させる。</li>
+<li><b>末尾に到達した場合（<code>len &lt;= pos</code>）：</b>入力の終わりを表す <code>EOF</code> を <code>acc</code> に追加し、<code>List.rev</code> でリストの順序を元に戻して <code>Ok</code> で包んで返す。リストの末尾への追加は要素数に比例して遅くなるため、走査中は先頭への追加で逆順に溜めておき、最後に1回だけ <code>List.rev</code> で反転させる。</li>
 <li><b>空白文字の場合（<code>is_space c</code>）：</b>トークンは生成せず、位置だけを1つ進めて <code>loop (pos + 1) acc</code> を呼び出す。</li>
 <li><b>数字の場合（<code>is_digit c</code>）：</b><code>read_int s len pos</code> で整数値 <code>n</code> と次に読み取りを始める位置 <code>next_pos</code> を取得し、<code>INT n :: acc</code> として <code>next_pos</code> から走査を続ける。</li>
 <li><b>1文字の記号の場合：</b><code>token_of_char c</code> が <code>Some tok</code> を返したら、<code>tok</code> を <code>acc</code> の先頭に追加し、位置を1つ進めて走査を続ける。</li>
@@ -265,7 +267,7 @@ let lex s =
 
   (* pos: 現在の読み取り位置, acc: 読み取ったトークンを逆順に溜めるリスト *)
   let rec loop pos acc =
-    if pos &gt;= len
+    if len &lt;= pos
       then
         (* 文字列の末尾に達したので、終端トークン EOF を加えて順序を元に戻す *)
         Ok (List.rev (EOF :: acc))
@@ -615,7 +617,7 @@ and times_div_expr tokens =
     tokens
 </pre>
 
-<h5>演習問題 1：足し算と引き算のパーサを実装する</h5>
+<h5>演習問題 1-1：足し算と引き算のパーサを実装する</h5>
 
 <p>
 上の <code>times_div_expr</code> を参考にして、足し算と引き算を左結合で解析する関数 <code>plus_minus_expr</code> を実装せよ。次の条件を満たすように記述すること。
@@ -732,19 +734,724 @@ parse_string "1 + 2 )";;
 上のエラー出力にある <code>...</code> の部分には、<code>1-1-3</code> で定義した <code>string_of_token</code> が <code>EOF</code> や <code>PLUS</code>、<code>RPAREN</code> に対して返す文字列が入る。
 </p>
 
-<h5>演習問題 2（任意）：抽象構文木を文字列へ変換する関数を実装する</h5>
+<h5>演習問題 1-2（任意）：抽象構文木を文字列へ変換する関数を実装する</h5>
 
 <p>
 構文解析器の本体の動作には必須ではないが、<code>parse_string</code> が返した抽象構文木 <code>exp</code> の優先順位や結合方向を目で追いやすくするため、括弧付きの文字列へ変換する再帰関数 <code>string_of_exp : exp -&gt; string</code> を実装してもよい。 
 </p>
 
 
+<hr>
 
 
+<h3>2. 真偽値と比較演算子の追加</h3>
 
+<p>
+これまでは字句解析器 <code>lex</code> と構文解析器 <code>parse</code> を実装し、整数、四則演算 <code>+</code>・<code>-</code>・<code>*</code>・<code>/</code>、単項マイナス、括弧を含む式を文字列から抽象構文木へ変換できるようにした。本章では、条件分岐などを導入する準備として、真偽値 <code>true</code>・<code>false</code> と比較演算子 <code>=</code> を追加する。残りの比較演算子 <code>&lt;</code> と <code>&gt;</code> は、章末の演習問題として追加する。
+</p>
 
+<p>
+本章は次の2つの節に分けて、既存のコードを順に書き換え・追記しながら進める。
+</p>
 
+<ul>
+<li><b>2-1. 字句解析器 <code>lex</code> の拡張：</b><code>token</code> 型と <code>string_of_token</code> に <code>TRUE</code>・<code>FALSE</code>・<code>EQ</code> を追加し、<code>token_of_char</code> で <code>=</code> を読み取る。続いて、英字で始まり英数字が続く単語を切り出して <code>true</code> と <code>false</code> を判定する処理を追加し、<code>lex</code> から呼び出す。</li>
+<li><b>2-2. 構文解析器 <code>parse</code> の拡張：</b><code>exp</code> 型に <code>BoolLit</code> と <code>Eq</code> を追加する。真偽値を解析する <code>bool_expr</code> を定義して <code>primary_expr</code> に組み込み、<code>plus_minus_expr</code> より優先順位の低い比較演算子のパーサ <code>comp_expr</code> を左結合で追加する。最後に、<code>paren_expr</code> と <code>parse</code> の呼び出し先を <code>plus_minus_expr</code> から <code>comp_expr</code> へ変更し、<code>parse_string</code> で動作を確かめる。</li>
+</ul>
 
+<p>
+<code>2-2</code> の末尾では、演習問題 2-1 として比較演算子 <code>&lt;</code> と <code>&gt;</code> の追加を扱い、任意の演習問題 2-2 として第1章で作った <code>string_of_exp</code> の拡張を扱う。また、任意の演習問題 2-3 として、<code>mod</code> 演算子の追加を扱う。
+</p>
+
+<h4>2-1. 字句解析器 <code>lex</code> の拡張</h4>
+
+<p>
+本節では、真偽値 <code>true</code>・<code>false</code> と比較演算子 <code>=</code> をトークンとして読み取れるように、第1章で実装した字句解析器 <code>lex</code> を拡張する。既存の定義に対して、次の3つの変更を順に行う。
+</p>
+
+<ul>
+<li><b>2-1-1. <code>token</code> 型と表示関数の拡張：</b><code>token</code> 型に <code>TRUE</code>・<code>FALSE</code>・<code>EQ</code> を追加し、<code>string_of_token</code> にも各トークンを文字列へ変換する分岐を追加する。</li>
+<li><b>2-1-2. 比較演算子 <code>=</code> の読み取り：</b>1文字の記号を読み取る <code>token_of_char</code> に、<code>'='</code> を <code>EQ</code> へ変換する分岐を追加する。</li>
+<li><b>2-1-3. 英単語とキーワードの読み取り：</b>英字で始まる単語をまとめて切り出し、<code>"true"</code> を <code>TRUE</code>、<code>"false"</code> を <code>FALSE</code> へ変換する関数を追加して、<code>lex</code> から呼び出す。</li>
+</ul>
+
+<h5>2-1-1. <code>token</code> 型と表示関数の拡張</h5>
+
+<p>
+最初に、第1章で定義した <code>token</code> 型に、<code>true</code> を表す <code>TRUE</code>、<code>false</code> を表す <code>FALSE</code>、比較演算子 <code>=</code> を表す <code>EQ</code> の3つの構成子を追加する。既存の <code>token</code> 型定義において、末尾の <code>| EOF</code> の直前に次の3行を挿入する。
+</p>
+
+<pre>
+type token =
+  (* 既存の構成子はそのまま残す *)
+  | ...
+  | TRUE   (* 追加: true *)
+  | FALSE  (* 追加: false *)
+  | EQ     (* 追加: = *)
+  | EOF
+</pre>
+
+<p>
+<code>TRUE</code>・<code>FALSE</code>・<code>EQ</code> はいずれも固定の綴りだけを表すトークンであるため、<code>INT of int</code> のような引数は持たせない。構成子名をすべて大文字にしているのは、第1章の <code>PLUS</code> や <code>INT</code> と同じく、構文木側の構成子や予約語と名前を区別するためである。真偽値は <code>BOOL of bool</code> のように1つの構成子へまとめることもできるが、<code>TRUE</code> と <code>FALSE</code> に分けておくと、<code>2-2-2</code> の <code>bool_expr</code> で <code>expect TRUE</code> と <code>expect FALSE</code> をそのまま呼び出せるうえ、第3章以降で追加する <code>IF</code>・<code>THEN</code>・<code>ELSE</code> などのキーワードとも同じ0引数の構成子として扱いを揃えられる。
+</p>
+
+<p>
+次に、第1章で定義した <code>string_of_token</code> にも、追加した3つの構成子を文字列へ変換する分岐を追加する。<code>string_of_token</code> 内の <code>match</code> 式において、<code>| EOF -&gt;</code> の分岐の直前に次の3行を挿入する。
+</p>
+
+<pre>
+let string_of_token t =
+  match t with
+  (* 既存の分岐はそのまま残す *)
+  | ...
+  | TRUE -&gt; "true"    (* 追加 *)
+  | FALSE -&gt; "false"  (* 追加 *)
+  | EQ -&gt; "="         (* 追加 *)
+  | EOF -&gt; ...
+</pre>
+
+<p>
+新しいトークンを <code>token</code> 型に追加したときは、必ず <code>string_of_token</code> にも同じ順序で分岐を追加する。<code>string_of_token</code> を更新しないまま放置すると、OCaml コンパイラの網羅性検査によって未処理の構成子があるという警告が出る。さらに、構文エラーのメッセージを作る処理が <code>TRUE</code>・<code>FALSE</code>・<code>EQ</code> を <code>string_of_token</code> へ渡した際に、該当する分岐が存在しないため実行時エラー <code>Match_failure</code> が発生する。
+</p>
+
+<p>
+各分岐が返す文字列は、ソースコード上の表記と同じ <code>"true"</code>・<code>"false"</code>・<code>"="</code> にしている。第1章の <code>string_of_token</code> で構成子名と同じ大文字の文字列を返している場合は、既存の表記規則に合わせて <code>"TRUE"</code>・<code>"FALSE"</code>・<code>"EQ"</code> に変更して統一する。
+</p>
+
+<h5>2-1-2. 比較演算子 <code>=</code> の読み取り</h5>
+
+<p>
+比較演算子 <code>=</code> は <code>+</code> や <code>(</code> と同じ1文字の記号であるため、<code>token_of_char</code> に分岐を1行追加するだけでトークン化できる。既存の <code>token_of_char</code> 定義内の <code>| ')' -&gt; Some RPAREN</code> の直後に <code>| '=' -&gt; Some EQ</code> を挿入する。
+</p>
+
+<pre>
+(* 1文字の記号を対応するトークンに変換する *)
+(* token_of_char : char -&gt; token option *)
+let token_of_char c =
+  match c with
+  | '+' -&gt; Some PLUS
+  | '-' -&gt; Some MINUS
+  | '*' -&gt; Some TIMES
+  | '/' -&gt; Some DIV
+  | '(' -&gt; Some LPAREN
+  | ')' -&gt; Some RPAREN
+  | '=' -&gt; Some EQ     (* 追加 *)
+  | _   -&gt; None
+</pre>
+
+<p>
+<code>lex</code> 本体は未知の文字に対して <code>token_of_char c</code> を呼び出す構造になっているため、<code>=</code> については <code>lex</code> 側を変更する必要はない。<code>=</code> が出現したときは <code>EQ</code> を蓄積リスト <code>acc</code> の先頭へ追加し、読み取り位置を <code>pos + 1</code> へ進める。
+</p>
+
+<h5>2-1-3. 英単語とキーワードの読み取り</h5>
+
+<p>
+真偽値 <code>true</code> と <code>false</code> は複数文字からなるため、<code>token_of_char</code> のような1文字単位の判定では扱えない。また、現在の読み取り位置から <code>"true"</code> の4文字だけを比較する方法では、<code>"true1"</code> のような誤った入力を <code>TRUE</code> と <code>INT 1</code> に誤って分割してしまう。そこで、整数を連続する数字としてまとめたのと同じ手順で、英字またはアンダースコアで始まり英数字・アンダースコアが続く範囲を1つの単語として最後まで切り出し、その単語全体が <code>"true"</code> または <code>"false"</code> と一致するかを判定する。
+</p>
+
+<p>
+次の4つの手順で既存の字句解析器を拡張する。
+</p>
+
+<ol>
+<li>文字が英字・アンダースコアか判定する <code>is_alpha</code> と、英数字・アンダースコアか判定する <code>is_alnum</code> を追加する。</li>
+<li>連続する英数字・アンダースコアを切り出す <code>read_word</code> を追加する。</li>
+<li>単語を対応するトークンへ変換する <code>token_of_word</code> を追加する。</li>
+<li><code>lex</code> のループ内に <code>is_alpha c</code> の分岐を追加し、<code>read_word</code> と <code>token_of_word</code> を呼び出す。</li>
+</ol>
+
+<p>
+最初に、<code>is_digit</code> の定義の直後に <code>is_alpha</code> と <code>is_alnum</code> を追加する。単語の途中にアンダースコアや数字が含まれる入力（たとえば <code>true_1</code> や <code>true1</code>）を途中で切らず1単語としてまとめるため、先頭文字の判定 <code>is_alpha</code> には英字と <code>'_'</code> を含め、2文字目以降の判定 <code>is_alnum</code> には <code>is_alpha</code> と <code>is_digit</code> の両方を含める。これにより、後の章で変数名などの識別子を追加する際も、これらの関数をそのまま再利用できる。
+</p>
+
+<pre>
+(* is_alpha : char -&gt; bool *)
+let is_alpha c =
+  ('a' &lt;= c &amp;&amp; c &lt;= 'z') || ('A' &lt;= c &amp;&amp; c &lt;= 'Z') || c = '_'
+
+(* is_alnum : char -&gt; bool *)
+let is_alnum c =
+  is_alpha c || is_digit c
+</pre>
+
+<p>
+次に、<code>read_int</code> の定義の直後に <code>read_word</code> を追加する。処理の構造は <code>read_int</code> と同じであり、終了条件が <code>is_digit</code> から <code>is_alnum</code> に変わり、切り出した部分文字列を <code>int_of_string</code> に渡さずそのまま返す点だけが異なる。呼び出し元の <code>lex</code> で先頭文字が <code>is_alpha</code> を満たすことを確認してから呼ぶため、<code>s.[pos]</code> は必ず <code>is_alnum</code> を満たし、<code>next_pos</code> は常に <code>pos + 1</code> 以上になる。
+</p>
+
+<pre>
+(* 位置 pos から連続する英数字・アンダースコアを読み取り、
+ * 読み取った単語と次に読み取りをはじめる位置の組を返す
+ * read_word : string -&gt; int -&gt; int -&gt; string * int *)
+let read_word s len pos =
+  (* 英数字・アンダースコアが途切れる位置を探す *)
+  let rec find_end i =
+    if i &lt; len &amp;&amp; is_alnum s.[i]
+      then find_end (i + 1)
+      else i
+  in
+  let next_pos = find_end pos in
+  (* 切り出した部分文字列を単語として返す *)
+  let word = String.sub s pos (next_pos - pos) in
+  (word, next_pos)
+</pre>
+
+<p>
+続いて、<code>token_of_char</code> の定義の直後に、切り出した単語をトークンへ変換する <code>token_of_word</code> を追加する。1文字記号の <code>token_of_char</code> と同じ <code>option</code> 型を返す設計に揃えておくと、<code>lex</code> から同じパターンマッチで扱える。現段階では <code>"true"</code> と <code>"false"</code> だけをキーワードとして登録し、それ以外の単語は <code>None</code> を返す。
+</p>
+
+<pre>
+(* 単語を対応するトークンに変換する *)
+(* token_of_word : string -&gt; token option *)
+let token_of_word w =
+  match w with
+  | "true" -&gt; Some TRUE
+  | "false" -&gt; Some FALSE
+  | _ -&gt; None
+</pre>
+
+<p>
+最後に、<code>lex</code> 内の <code>else if is_digit c</code> の分岐の直後（<code>token_of_char c</code> を試す <code>else</code> 分岐の直前）に、<code>else if is_alpha c</code> の分岐を挿入する。<code>read_word</code> で切り出した単語 <code>word</code> を <code>token_of_word</code> に渡し、<code>Some tok</code> が返ったら <code>next_pos</code> から走査を続け、<code>None</code> が返ったら不正な単語の位置 <code>pos</code> を含むエラーメッセージを返す。
+</p>
+
+<pre>
+(* 文字列全体を先頭から走査し、トークンのリストに変換する *)
+(* lex : string -&gt; (token list, string) result *)
+let lex s =
+  let len = String.length s in
+  (* pos: 現在の読み取り位置、acc: 読み取ったトークンを逆順に貯めるリスト *)
+  let rec loop pos acc =
+    if len &lt;= pos
+      then Ok (List.rev (EOF :: acc)) (* 文字列の末尾に達したので、終端トークンEOFを加えて順序をもとに戻す *)
+      else
+        let c = s.[pos] in
+        if is_space c
+          then loop (pos + 1) acc (* 空白文字はトークンにせず、位置を1つ進めて次を読む *)
+          else if is_digit c
+            then
+              (* 数字が続く限りまとめて整数トークンにし、数字の直後の位置から再開する *)
+              let (n, next_pos) = read_int s len pos in
+              loop next_pos (INT n :: acc)
+            else if is_alpha c
+              then
+                (* 英数字・アンダースコアが続く限りまとめて単語にし、キーワードかどうか判定する *)
+                let (word, next_pos) = read_word s len pos in
+                (match token_of_word word with
+                 | Some tok -&gt; loop next_pos (tok :: acc)
+                 | None -&gt;
+                     Error ("Lex error: unexpected word '"
+                               ^ word
+                               ^ "' at position "
+                               ^ string_of_int pos))
+              else
+                (* 1文字の記号かどうかを調べる *)
+                match token_of_char c with
+                | Some tok -&gt; loop (pos + 1) (tok :: acc) (* 対応する記号トークンを先頭に追加し、位置を1つ進める *)
+                | None -&gt; (* 空白、数字、英単語、既知の記号いずれでもない不正な文字 *)
+                    Error ("Lex error: unexpected character '"
+                              ^ String.make 1 c
+                              ^ "' at position "
+                              ^ string_of_int pos)
+  in loop 0 []
+</pre>
+
+<p>
+ここまでで字句解析器の拡張が完了する。次の式を実行し、真偽値、比較演算子 <code>=</code>、未知の単語、未対応の記号が意図通りに処理されることを確認する。
+</p>
+
+<pre>
+(* Ok [TRUE; EOF] *)
+lex "true";;
+
+(* Ok [TRUE; EQ; FALSE; EOF] *)
+lex "true = false";;
+
+(* Ok [INT 1; PLUS; INT 2; EQ; INT 3; EOF] *)
+lex "1 + 2 = 3";;
+
+(* キーワードの後ろに数字が続くため、1つの未知の単語としてエラーになる *)
+lex "true1";;
+
+(* 未登録の単語はエラーになる *)
+lex "foo";;
+
+(* &lt; は演習問題で追加するため、現時点では不正な文字エラーになる *)
+lex "1 &lt; 2";;
+</pre>
+
+<h4>2-2. 構文解析器 <code>parse</code> の拡張</h4>
+
+<p>
+本節では、第1章で実装した構文解析器を拡張し、真偽値 <code>true</code>・<code>false</code> と比較演算子 <code>=</code> から抽象構文木を構築できるようにする。既存の定義に対して、次の4つの作業を順に行う。
+</p>
+
+<ul>
+<li><b>2-2-1. 抽象構文木 <code>exp</code> の拡張：</b><code>exp</code> 型に真偽値リテラルの <code>BoolLit</code> と等価比較の <code>Eq</code> を追加する。</li>
+<li><b>2-2-2. 真偽値リテラルの解析：</b><code>true</code> と <code>false</code> を読み取る <code>bool_expr</code> を追加し、<code>primary_expr</code> から呼び出す。</li>
+<li><b>2-2-3. 比較演算子 <code>=</code> の解析：</b><code>plus_minus_expr</code> より優先順位の低い階層として、左結合の <code>comp_expr</code> を追加する。</li>
+<li><b>2-2-4. 呼び出し元の更新と動作確認：</b><code>paren_expr</code> と <code>parse</code> の呼び出し先を <code>plus_minus_expr</code> から <code>comp_expr</code> へ変更し、<code>parse_string</code> で動作を確かめる。</li>
+</ul>
+
+<h5>2-2-1. 抽象構文木 <code>exp</code> の拡張</h5>
+
+<p>
+最初に、構文解析器の領域で定義している <code>exp</code> 型の末尾に、真偽値リテラルを表す <code>BoolLit of bool</code> と、等価比較 <code>e1 = e2</code> を表す <code>Eq of exp * exp</code> の2つの構成子を追加する。
+</p>
+
+<pre>
+type exp =
+  | IntLit of int
+  | BoolLit of bool     (* 追加: true, false *)
+  | Plus of exp * exp
+  | Minus of exp * exp
+  | Times of exp * exp
+  | Div of exp * exp
+  | Eq of exp * exp     (* 追加: e1 = e2 *)
+</pre>
+
+<p>
+字句解析器の <code>token</code> 型では <code>TRUE</code> と <code>FALSE</code> を別の構成子に分けたが、抽象構文木ではどちらも真偽値という1つのリテラル値であるため、<code>IntLit of int</code> と同じ方針で OCaml の <code>bool</code> 値を保持する <code>BoolLit of bool</code> にまとめている。<code>Eq</code> も <code>Plus</code> などの二項演算と同じく、左辺と右辺の2つの式を <code>exp * exp</code> として保持する。なお、<code>exp</code> 型の構成子を追加しても、現時点では <code>exp</code> をパターンマッチで網羅している必須関数は存在しないため、他の箇所を変更しなくてもコンパイルは通る。
+</p>
+
+<h5>2-2-2. 真偽値リテラルの解析</h5>
+
+<p>
+次に、トークン列の先頭から <code>TRUE</code> または <code>FALSE</code> を読み取り、<code>BoolLit true</code> または <code>BoolLit false</code> を返すパーサ <code>bool_expr</code> を定義する。<code>int_expr</code> の定義の直後（<code>let rec paren_expr</code> の直前）に次のコードを追加する。
+</p>
+
+<pre>
+(* 真偽値トークンを読み取り、真偽値リテラルの抽象構文木 BoolLit を返す *)
+(* bool_expr : exp parser *)
+let bool_expr =
+  (let* _ = expect TRUE in
+   return (BoolLit true))
+  &lt;|&gt;
+  (let* _ = expect FALSE in
+   return (BoolLit false))
+</pre>
+
+<p>
+<code>bool_expr</code> は <code>int_expr</code> と同じく自分自身や他のパーサを再帰的に呼び出さないため、<code>let rec</code> の相互再帰に含める必要はなく、引数 <code>tokens</code> を明示せずに定義できる。<code>let* _ = expect TRUE</code> で先頭が <code>TRUE</code> であれば消費して <code>BoolLit true</code> を返し、先頭が <code>TRUE</code> でなければ <code>&lt;|&gt;</code> の右側へ移って <code>FALSE</code> を試す。
+</p>
+
+<p>
+ここで、<code>&lt;|&gt;</code> の左右をそれぞれ括弧で囲んでいる点に注意する。OCaml では <code>let* ... in</code> の適用範囲がその右側の末尾まで伸びるため、括弧を省くと <code>let* _ = expect TRUE in (return (BoolLit true) &lt;|&gt; ...)</code> と解釈されてしまう。その場合、入力が <code>false</code> のときに <code>expect TRUE</code> が失敗した時点で処理全体がエラーとなり、<code>&lt;|&gt;</code> の右側にある <code>expect FALSE</code> が試されなくなる。
+</p>
+
+<p>
+続いて、<code>bool_expr</code> を基本要素のパーサ <code>primary_expr</code> に組み込む。既存の <code>and primary_expr</code> の定義と直上のコメントを次のように書き換える。
+</p>
+
+<pre>
+(* 整数、真偽値、または括弧で囲まれた式を解析する *)
+(* primary_expr : exp parser *)
+and primary_expr tokens =
+  (int_expr &lt;|&gt; bool_expr &lt;|&gt; paren_expr) tokens
+</pre>
+
+<p>
+<code>&lt;|&gt;</code> は左結合の演算子であるため、<code>(int_expr &lt;|&gt; bool_expr) &lt;|&gt; paren_expr</code> と解釈され、先頭から順に整数、真偽値、括弧式の各パーサが試される。先頭が <code>TRUE</code> または <code>FALSE</code> の場合、まず <code>int_expr</code> が失敗してトークン列を消費せずに戻り、次に <code>bool_expr</code> が成功して <code>BoolLit true</code> または <code>BoolLit false</code> を返す。
+</p>
+
+<p>
+なお、<code>primary_expr</code> に真偽値を追加したことで、文法上は <code>true + 1</code> や <code>-false</code> のような式も構文木として構築されるようになる。このような演算と値の型の不整合を検出する処理は構文解析の役割ではなく、後の型検査または評価の段階で行う。
+</p>
+
+<h5>2-2-3. 比較演算子 <code>=</code> の解析</h5>
+
+<p>
+比較演算子 <code>=</code> は、四則演算よりも優先順位が低い新しい階層として実装する。たとえば <code>1 + 2 = 3</code> は <code>(1 + 2) = 3</code> と解釈されるべきであり、<code>1 + (2 = 3)</code> と解釈されてはならない。そのため、<code>plus_minus_expr</code> の外側から <code>plus_minus_expr</code> を呼び出すパーサ <code>comp_expr</code> を追加する。
+</p>
+
+<p>
+また、OCaml の比較演算子は左結合である。そのため <code>comp_expr</code> は <code>times_div_expr</code> や <code>plus_minus_expr</code> と同じ <code>loop e1</code> の構造で実装する。たとえば <code>1 = 2 = false</code> は次のように左結合の構文木へ変換される。
+</p>
+
+<pre>
+1 = 2 = false
+  ↓ 左結合
+Eq (Eq (IntLit 1, IntLit 2), BoolLit false)
+</pre>
+
+<p>
+同じく <code>1 = 2 = 3</code> という入力も <code>Eq (Eq (IntLit 1, IntLit 2), IntLit 3)</code> という構文木になる。<code>1 = 2</code> の結果は真偽値であるため、その結果と整数 <code>3</code> を比較する式は型が合わないが、その不整合を検出するのは後の型検査または評価の段階である。構文解析器の段階では、文法の優先順位と結合規則に従って構文木を作る。
+</p>
+
+<p>
+<code>and plus_minus_expr</code> の定義の直後（<code>let parse tokens</code> の直前）に、次の <code>and comp_expr</code> を追加する。<code>paren_expr</code> から <code>comp_expr</code> を呼び出し、<code>comp_expr</code> から <code>plus_minus_expr</code> を経由して再び <code>paren_expr</code> へ戻る相互再帰になるため、<code>let rec paren_expr</code> から始まる相互再帰のまとまりに <code>and</code> で連結し、OCaml の <code>let rec</code> の右辺に関数呼び出しの結果を直接書けない制約を満たすため末尾の引数 <code>tokens</code> を明示する。
+</p>
+
+<pre>
+(* 比較演算子 (=) を左結合で解析する *)
+(* comp_expr : exp parser *)
+and comp_expr tokens =
+  (* e1 はこれまでに左側から組み立てた構文木 *)
+  let rec loop e1 tokens =
+    ((let* _ = expect EQ in
+      (* = に続く右辺の式 e2 を読み取り、Eq (e1, e2) を作って次へ進む *)
+      let* e2 = plus_minus_expr in
+      loop (Eq (e1, e2)))
+     &lt;|&gt;
+     (* 後ろに = が続いていなければ、これまでの構文木 e1 を確定して返す *)
+     return e1)
+      tokens
+  in
+  (* まず左端の式を読み取り、それを初期値として後続の演算子を畳み込む *)
+  (let* e1 = plus_minus_expr in
+   loop e1)
+    tokens
+</pre>
+
+<p>
+まず左端の式を <code>plus_minus_expr</code> で読み取って <code>e1</code> とし、<code>loop e1</code> へ渡す。<code>loop</code> は先頭に <code>EQ</code> があるかを調べ、<code>EQ</code> を消費できたら右辺の式 <code>e2</code> を <code>plus_minus_expr</code> で読み取り、<code>Eq (e1, e2)</code> を新しい左辺として再帰呼び出しを続ける。入力が <code>"1 = "</code> や <code>"1 = = 2"</code> のように <code>=</code> の右辺で解析に失敗した場合は、<code>&lt;|&gt;</code> が <code>EQ</code> を消費する前のトークン列へ戻って <code>return e1</code> を返す。その後、<code>parse</code> の <code>expect EOF</code>（または括弧式の <code>expect RPAREN</code>）が未処理のまま残った <code>EQ</code> を検出して構文エラーを返す。
+</p>
+
+<h5>2-2-4. 呼び出し元の更新と動作確認</h5>
+
+<p>
+最も優先順位の低いパーサが <code>plus_minus_expr</code> から <code>comp_expr</code> へ変わったため、式全体を読み取る2箇所の呼び出し先を <code>comp_expr</code> に書き換える。更新する箇所は <code>paren_expr</code> と <code>parse</code> である。
+</p>
+
+<p>
+最初に、<code>let rec paren_expr</code> の内部にある <code>let* e = plus_minus_expr in</code> を <code>let* e = comp_expr in</code> に書き換える。この変更を行わないと、<code>(1 + 2 = 3) = true</code> や <code>1 + (2 = 3)</code> のように括弧の中に比較演算子を含む式を解析できない。
+</p>
+
+<pre>
+(* 括弧で囲まれた式 ( e ) を解析する *)
+(* paren_expr : exp parser *)
+let rec paren_expr tokens =
+  (let* _ = expect LPAREN in
+   (* 開括弧の後ろにある式全体を解析する *)
+   let* e = comp_expr in
+   (* 閉じ括弧を消費して、内側の構文木 e だけを返す *)
+   let* _ = expect RPAREN in
+   return e)
+    tokens
+</pre>
+
+<p>
+次に、<code>let parse tokens</code> の内部にある <code>let* e = plus_minus_expr in</code> も <code>let* e = comp_expr in</code> に書き換える。<code>parse_string</code> は <code>lex</code> と <code>parse</code> を呼び出しているだけであるため、変更する必要はない。
+</p>
+
+<pre>
+(* トークン列を構文解析し、抽象構文木を返す *)
+(* parse : token list -&gt; (exp, string) result *)
+let parse tokens =
+  (* 式全体を解析し、末尾の EOF まで過不足無く消費できたかを確認するパーサ *)
+  let full_parser =
+    let* e = comp_expr in
+    let* _ = expect EOF in
+    return e
+  in
+  match full_parser tokens with
+  | Ok (e, _) -&gt; Ok e (* 全てのトークンを正しく消費できたので構文木 e を返す *)
+  | Error msg -&gt; Error msg (* 構文エラーまたは末尾に余分なトークンが残っている場合 *)
+</pre>
+
+<p>
+ここまでで、真偽値と比較演算子 <code>=</code> の実装が完了する。次の式を実行して動作を確認する。
+</p>
+
+<pre>
+(* 真偽値リテラルの確認: Ok (BoolLit true) *)
+parse_string "true";;
+
+(* 優先順位の確認: Ok (Eq (Plus (IntLit 1, IntLit 2), IntLit 3)) *)
+parse_string "1 + 2 = 3";;
+
+(* 左結合の確認: Ok (Eq (Eq (IntLit 1, IntLit 2), BoolLit false)) *)
+parse_string "1 = 2 = false";;
+
+(* 構文木としては構築され、型検査で検出される式: Ok (Eq (Eq (IntLit 1, IntLit 2), IntLit 3)) *)
+parse_string "1 = 2 = 3";;
+
+(* 括弧内の比較式の確認: Ok (Eq (Eq (Plus (IntLit 1, IntLit 2), IntLit 3), BoolLit true)) *)
+parse_string "(1 + 2 = 3) = true";;
+
+(* 優先順位を括弧で変更する確認: Ok (Plus (IntLit 1, Eq (IntLit 2, IntLit 3))) *)
+parse_string "1 + (2 = 3)";;
+
+(* 型不整合でも構文木としては構築される式: Ok (Plus (BoolLit true, IntLit 1)) *)
+parse_string "true + 1";;
+
+(* 構文エラーの確認: 右辺の解析に失敗して戻り、expect EOF が残った = を検出する *)
+parse_string "1 = ";;
+
+(* 構文エラーの確認: 右辺の = で失敗して戻り、expect EOF が残った = を検出する *)
+parse_string "1 = = 2";;
+</pre>
+
+<h5>演習問題 2-1：比較演算子 <code>&lt;</code> と <code>&gt;</code> を追加する</h5>
+
+<p>
+本章で追加した <code>=</code> と同じ手順で、より小さいことを表す <code>&lt;</code> と、より大きいことを表す <code>&gt;</code> の2つの比較演算子を字句解析器と構文解析器に追加せよ。<code>&lt;</code> と <code>&gt;</code> は <code>=</code> と同じ優先順位かつ左結合とする。
+</p>
+
+<ol>
+<li><code>token</code> 型に <code>LT</code> と <code>GT</code> を追加する。</li>
+<li><code>string_of_token</code> に <code>LT -&gt; "&lt;"</code> と <code>GT -&gt; "&gt;"</code> の分岐を追加する。</li>
+<li><code>token_of_char</code> に <code>'&lt;' -&gt; Some LT</code> と <code>'&gt;' -&gt; Some GT</code> の分岐を追加する。</li>
+<li><code>exp</code> 型に <code>Lt of exp * exp</code> と <code>Gt of exp * exp</code> を追加する。</li>
+<li><code>comp_expr</code> 内の <code>loop</code> を拡張し、<code>expect EQ</code> が失敗した場合に <code>expect LT</code> を試し、さらに失敗した場合に <code>expect GT</code> を試すように <code>&lt;|&gt;</code> でつなぐ。</li>
+</ol>
+
+<p>
+実装できたら、次の式で動作を確認する。
+</p>
+
+<pre>
+(* Ok (Lt (Times (IntLit 2, IntLit 3), IntLit 10)) *)
+parse_string "2 * 3 &lt; 10";;
+
+(* Ok (Gt (IntLit 5, Plus (IntLit 2, IntLit 1))) *)
+parse_string "5 &gt; 2 + 1";;
+
+(* Ok (Eq (Lt (IntLit 1, IntLit 2), BoolLit true)) *)
+parse_string "1 &lt; 2 = true";;
+
+(* Ok (Lt (Lt (IntLit 1, IntLit 2), IntLit 3)) *)
+parse_string "1 &lt; 2 &lt; 3";;
+</pre>
+
+<details>
+<summary>解答例を表示する</summary>
+
+<p>
+各定義に次の通り追加・変更を行う。
+</p>
+
+<pre>
+(* 1. token 型に追加 *)
+type token =
+  | INT of int
+  | PLUS
+  | MINUS
+  | TIMES
+  | DIV
+  | LPAREN
+  | RPAREN
+  | TRUE
+  | FALSE
+  | EQ
+  | LT            (* 追加: &lt; *)
+  | GT            (* 追加: &gt; *)
+  | EOF
+
+(* 2. string_of_token に追加 *)
+let string_of_token t =
+  match t with
+  | INT n -&gt; string_of_int n
+  | PLUS -&gt; "+"
+  | MINUS -&gt; "-"
+  | TIMES -&gt; "*"
+  | DIV -&gt; "/"
+  | LPAREN -&gt; "("
+  | RPAREN -&gt; ")"
+  | TRUE -&gt; "true"
+  | FALSE -&gt; "false"
+  | EQ -&gt; "="
+  | LT -&gt; "&lt;"     (* 追加 *)
+  | GT -&gt; "&gt;"     (* 追加 *)
+  | EOF -&gt; "EOF"
+
+(* 3. token_of_char に追加 *)
+let token_of_char c =
+  match c with
+  | '+' -&gt; Some PLUS
+  | '-' -&gt; Some MINUS
+  | '*' -&gt; Some TIMES
+  | '/' -&gt; Some DIV
+  | '(' -&gt; Some LPAREN
+  | ')' -&gt; Some RPAREN
+  | '=' -&gt; Some EQ
+  | '&lt;' -&gt; Some LT     (* 追加 *)
+  | '&gt;' -&gt; Some GT     (* 追加 *)
+  | _   -&gt; None
+
+(* 4. exp 型に追加 *)
+type exp =
+  | IntLit of int
+  | BoolLit of bool
+  | Plus of exp * exp
+  | Minus of exp * exp
+  | Times of exp * exp
+  | Div of exp * exp
+  | Eq of exp * exp
+  | Lt of exp * exp     (* 追加: e1 &lt; e2 *)
+  | Gt of exp * exp     (* 追加: e1 &gt; e2 *)
+
+(* 5. comp_expr を拡張 *)
+(* 比較演算子 (=, &lt;, &gt;) を左結合で解析する *)
+(* comp_expr : exp parser *)
+and comp_expr tokens =
+  let rec loop e1 tokens =
+    (((let* _ = expect EQ in
+       let* e2 = plus_minus_expr in
+       loop (Eq (e1, e2)))
+      &lt;|&gt;
+      (let* _ = expect LT in
+       let* e2 = plus_minus_expr in
+       loop (Lt (e1, e2)))
+      &lt;|&gt;
+      (let* _ = expect GT in
+       let* e2 = plus_minus_expr in
+       loop (Gt (e1, e2))))
+     &lt;|&gt;
+     return e1)
+      tokens
+  in
+  (let* e1 = plus_minus_expr in
+   loop e1)
+    tokens
+</pre>
+
+</details>
+
+<h5>演習問題 2-2（任意）：<code>string_of_exp</code> を拡張する</h5>
+
+<p>
+第1章の演習問題 1-2 で <code>string_of_exp</code> を実装した場合は、本章で追加した <code>BoolLit</code> と <code>Eq</code> にも対応させよ。演習問題 2-1 を終えている場合は、<code>Lt</code> と <code>Gt</code> の分岐も追加せよ。
+</p>
+
+<h5>演習問題 2-3 (任意)：剰余演算子 <code>mod</code> を追加する</h5>
+
+<p>
+OCaml の剰余演算子 <code>mod</code> を字句解析器と構文解析器に追加せよ。<code>mod</code> は記号ではなく英単語のキーワードであるため、<code>token_of_char</code> ではなく <code>2-1-3</code> で定義した <code>token_of_word</code> に登録する。優先順位と結合方向は OCaml と同じく、<code>*</code> および <code>/</code> と同じ優先順位の左結合とする。
+</p>
+
+<p>
+実装できたら、次の式で優先順位、左結合性、単項マイナスとの組み合わせ、単語境界、構文エラーを確認する。
+</p>
+
+<pre>
+(* 基本の確認: Ok (Mod (IntLit 10, IntLit 3)) *)
+parse_string "10 mod 3";;
+
+(* 優先順位の確認: Ok (Eq (Plus (IntLit 1, Mod (IntLit 5, IntLit 3)), IntLit 3)) *)
+parse_string "1 + 5 mod 3 = 3";;
+
+(* * と同じ優先順位かつ左結合の確認: Ok (Times (Mod (IntLit 10, IntLit 6), IntLit 2)) *)
+parse_string "10 mod 6 * 2";;
+
+(* * と同じ優先順位かつ左結合の確認: Ok (Mod (Times (IntLit 10, IntLit 3), IntLit 4)) *)
+parse_string "10 * 3 mod 4";;
+
+(* 連続する mod の左結合の確認: Ok (Mod (Mod (IntLit 10, IntLit 6), IntLit 3)) *)
+parse_string "10 mod 6 mod 3";;
+
+(* 単項マイナスが mod より先に結合する確認: Ok (Mod (Minus (IntLit 0, IntLit 5), IntLit 3)) *)
+parse_string "-5 mod 3";;
+
+(* 単語境界の確認: read_word が "mod2" を1単語として切り出すため字句解析エラーになる *)
+parse_string "mod2";;
+
+(* 構文エラーの確認: 右辺の解析に失敗して戻り、expect EOF が残った mod を検出する *)
+parse_string "10 mod ";;
+</pre>
+
+<details>
+<summary>解答例を表示する</summary>
+
+<p>
+各定義に次の通り追加・変更を行う。<code>LT</code>・<code>GT</code> と <code>Lt</code>・<code>Gt</code> は演習問題 2-1 を終えている場合に含まれている構成子である。
+</p>
+
+<pre>
+(* 1. token 型に追加 *)
+type token =
+  | INT of int
+  | PLUS
+  | MINUS
+  | TIMES
+  | DIV
+  | MOD           (* 追加: mod *)
+  | LPAREN
+  | RPAREN
+  | TRUE
+  | FALSE
+  | EQ
+  | LT            (* 演習問題 2-1 で追加 *)
+  | GT            (* 演習問題 2-1 で追加 *)
+  | EOF
+
+(* 2. string_of_token に追加 *)
+let string_of_token t =
+  match t with
+  | INT n -&gt; string_of_int n
+  | PLUS -&gt; "+"
+  | MINUS -&gt; "-"
+  | TIMES -&gt; "*"
+  | DIV -&gt; "/"
+  | MOD -&gt; "mod"  (* 追加 *)
+  | LPAREN -&gt; "("
+  | RPAREN -&gt; ")"
+  | TRUE -&gt; "true"
+  | FALSE -&gt; "false"
+  | EQ -&gt; "="
+  | LT -&gt; "&lt;"     (* 演習問題 2-1 で追加 *)
+  | GT -&gt; "&gt;"     (* 演習問題 2-1 で追加 *)
+  | EOF -&gt; "EOF"
+
+(* 3. token_of_word に追加 *)
+let token_of_word w =
+  match w with
+  | "true" -&gt; Some TRUE
+  | "false" -&gt; Some FALSE
+  | "mod" -&gt; Some MOD   (* 追加 *)
+  | _ -&gt; None
+
+(* 4. exp 型に追加 *)
+type exp =
+  | IntLit of int
+  | BoolLit of bool
+  | Plus of exp * exp
+  | Minus of exp * exp
+  | Times of exp * exp
+  | Div of exp * exp
+  | Mod of exp * exp    (* 追加: e1 mod e2 *)
+  | Eq of exp * exp
+  | Lt of exp * exp     (* 演習問題 2-1 で追加 *)
+  | Gt of exp * exp     (* 演習問題 2-1 で追加 *)
+
+(* 5. times_div_expr を拡張 *)
+(* かけ算・割り算・剰余を左結合で解析する *)
+(* times_div_expr : exp parser *)
+and times_div_expr tokens =
+  (* e1 はこれまでに左側から組み立てた構文木 *)
+  let rec loop e1 tokens =
+    (((let* _ = expect TIMES in
+       (* * に続く右辺の項 e2 を読み取り、Times (e1, e2) を作って次へ進む *)
+       let* e2 = unary_expr in
+       loop (Times (e1, e2)))
+      &lt;|&gt;
+      (let* _ = expect DIV in
+       (* / に続く右辺の項 e2 を読み取り、Div (e1, e2) を作って次へ進む *)
+       let* e2 = unary_expr in
+       loop (Div (e1, e2)))
+      &lt;|&gt;
+      (let* _ = expect MOD in
+       (* mod に続く右辺の項 e2 を読み取り、Mod (e1, e2) を作って次へ進む *)
+       let* e2 = unary_expr in
+       loop (Mod (e1, e2))))
+     &lt;|&gt;
+     (* 後ろに * も / も mod も続いていなければ、これまでの構文木 e1 を確定して返す *)
+     return e1)
+      tokens
+  in
+  (* まず左端の1項を読み取り、それを初期値として後続の演算子を畳み込む *)
+  (let* e1 = unary_expr in
+   loop e1)
+    tokens
+</pre>
+
+<p>
+<code>string_of_exp</code> を実装している場合は、<code>Div</code> の分岐の直後に次の1行を追加する。
+</p>
+
+<pre>
+  | Mod (e1, e2) -&gt; "(" ^ string_of_exp e1 ^ " mod " ^ string_of_exp e2 ^ ")"
+</pre>
+
+</details>
 
 
 
