@@ -2172,20 +2172,24 @@ parse_string "1 + let x = 2 in x";;
 </p>
 
 <ul>
-<li><b>2文字の記号 <code>-&gt;</code> の字句解析：</b>これまでの記号はすべて1文字だったが、<code>-&gt;</code> は先頭の <code>-</code> の次の文字を確認してからトークンを決める必要がある。</li>
+<li><b>区切り文字と演算子記号の分離（任意長記号の字句解析）：</b>2文字の記号 <code>-&gt;</code> の導入にあわせて、常に1文字で独立する区切り文字（<code>(</code>・<code>)</code>）と、連続して1つのトークンにまとめる演算子記号（<code>+</code>・<code>-</code>・<code>-&gt;</code> など）を分離する。これにより、<code>&lt;=</code> や <code>&lt;|&gt;</code> のような複数文字記号を同じ仕組みで扱える。</li>
 <li><b>区切り記号のない左結合の関数適用：</b>関数適用 <code>f x y</code> には <code>+</code> や <code>*</code> のような記号がない。基本要素が続く限り、<code>App</code> を左結合で積み上げる。</li>
 <li><b>単項マイナスとの優先順位：</b><code>-f x</code> を <code>-(f x)</code> と解釈し、<code>f - 1</code> を <code>(f) - 1</code> と解釈するために、関数適用 <code>app_expr</code> を単項マイナス <code>unary_expr</code> と基本要素 <code>primary_expr</code> の間に配置する。</li>
 </ul>
 
+<p>
+作業は次の2つの節に分けて進める。
+</p>
+
 <ul>
-<li><b>5-1. 字句解析器 <code>lex</code> の拡張：</b><code>token</code> 型と <code>string_of_token</code> に <code>FUN</code> と <code>ARROW</code> を追加し、<code>token_of_word</code> に <code>"fun"</code> を登録する。<code>lex</code> に2文字記号 <code>-&gt;</code> の判定を追加する。</li>
+<li><b>5-1. 字句解析器 <code>lex</code> の拡張：</b><code>token</code> 型と <code>string_of_token</code> に <code>FUN</code> と <code>ARROW</code> を追加し、<code>token_of_word</code> に <code>"fun"</code> を登録する。また、<code>token_of_char</code> を区切り文字用の <code>token_of_delim</code> に置き換え、任意長の演算子記号を読み取る <code>is_symbol_char</code>・<code>read_symbol</code>・<code>token_of_symbol</code> を導入する。</li>
 <li><b>5-2. 構文解析器 <code>parse</code> の拡張：</b><code>exp</code> 型に <code>Fun</code> と <code>App</code> を追加する。<code>app_expr</code> を新設して <code>unary_expr</code> から呼び出すようにし、<code>fun_expr</code> を新設してトップレベルの <code>expr</code> に組み込む。</li>
 </ul>
 
 <h4>5-1. 字句解析器 <code>lex</code> の拡張</h4>
 
 <p>
-無名関数 <code>fun x -&gt; e</code> の追加に必要なトークンは、キーワード <code>fun</code> と2文字の記号 <code>-&gt;</code> の2種類である。関数適用 <code>e1 e2</code> には専用のトークンは不要である。
+無名関数 <code>fun x -&gt; e</code> の追加に必要なトークンは、キーワード <code>fun</code> と2文字の記号 <code>-&gt;</code> の2種類である。
 </p>
 
 <h5>5-1-1. <code>token</code> 型と表示関数の拡張</h5>
@@ -2247,7 +2251,7 @@ let string_of_token t =
   | EOF -&gt; "EOF"
 </pre>
 
-<h5>5-1-2. キーワード <code>fun</code> と2文字記号 <code>-&gt;</code> の読み取り</h5>
+<h5>5-1-2. キーワード <code>fun</code> と演算子記号 <code>-&gt;</code> の読み取り</h5>
 
 <p>
 まず、既存の <code>token_of_word</code> に <code>"fun"</code> の分岐を追加する。この追加により、<code>"fun"</code> は識別子 <code>IDENT "fun"</code> ではなく予約語トークン <code>FUN</code> になる。<code>"fun1"</code> のように末尾に英数字が続く単語は、これまで通り <code>IDENT "fun1"</code> になる。
@@ -2271,26 +2275,88 @@ let token_of_word w =
 </pre>
 
 <p>
-次に、2文字記号 <code>-&gt;</code> を読み取る分岐を <code>lex</code> に追加する。既存の <code>token_of_char</code> は1文字の記号しか判定できないため、<code>lex</code> 内で <code>token_of_char</code> を呼び出している <code>else</code> 分岐の直前に、次の分岐を挿入する。
+次に、<code>-&gt;</code> のような複数文字の演算子記号を読み取れるように、記号の読み取り方を2つに分ける。
+</p>
+
+<ul>
+<li><b>区切り文字（<code>token_of_delim</code>）：</b><code>(</code> と <code>)</code> のように、隣に別の文字が空白なしで並んでも常に1文字ずつ独立させる文字を扱う。これらを連続して読み取る対象に含めると、<code>(-1)</code> が <code>"(-"</code> に、<code>((1))</code> が <code>"(("</code> と <code>"))"</code> につながってしまい、括弧として分割できなくなるためである。</li>
+<li><b>演算子記号（<code>is_symbol_char</code>・<code>read_symbol</code>・<code>token_of_symbol</code>）：</b><code>+</code>・<code>-</code>・<code>*</code>・<code>/</code>・<code>=</code>・<code>&lt;</code>・<code>&gt;</code>・<code>-&gt;</code> など、記号文字が続く限りまとめて1つの文字列として切り出し、<code>token_of_symbol</code> の完全一致でトークンに変換する。単語に対する <code>read_word</code> と <code>token_of_word</code> と同じ構成であり、1文字の演算子も複数文字の演算子も同じ経路で読み取る。</li>
+</ul>
+
+<p>
+既存の <code>token_of_char</code> の定義を削除し、同じ場所に次の4つの関数を定義する。
 </p>
 
 <pre>
-            else if c = '-' &amp;&amp; pos + 1 &lt; len &amp;&amp; s.[pos + 1] = '&gt;'
-              then
-                (* 2文字記号 -&gt; を ARROW トークンとして読み、位置を2進める *)
-                loop (pos + 2) (ARROW :: acc)
+(* 常に1文字で独立する区切り文字をトークンに変換する *)
+(* token_of_delim : char -&gt; token option *)
+let token_of_delim c =
+  match c with
+  | '(' -&gt; Some LPAREN
+  | ')' -&gt; Some RPAREN
+  | _ -&gt; None
+
+(* 演算子記号を構成する文字か判定する *)
+(* is_symbol_char : char -&gt; bool *)
+let is_symbol_char c =
+  match c with
+  | '+' | '-' | '*' | '/' | '=' | '&lt;' | '&gt;' | '|' | '&amp;'
+  | '!' | '@' | '$' | '%' | '^' | '~' | '?' | ':' | '.' -&gt; true
+  | _ -&gt; false
+
+(* start の位置から記号文字が続く間だけ読み進め、文字列と次の位置を返す *)
+(* read_symbol : string -&gt; int -&gt; int -&gt; string * int *)
+let read_symbol s len start =
+  let rec loop pos =
+    if pos &lt; len &amp;&amp; is_symbol_char s.[pos] then loop (pos + 1)
+    else (String.sub s start (pos - start), pos)
+  in
+  loop start
+
+(* 記号文字列を対応するトークンに変換する *)
+(* token_of_symbol : string -&gt; token option *)
+let token_of_symbol sym =
+  match sym with
+  | "+" -&gt; Some PLUS
+  | "-" -&gt; Some MINUS
+  | "*" -&gt; Some TIMES
+  | "/" -&gt; Some DIV
+  | "=" -&gt; Some EQ
+  | "&lt;" -&gt; Some LT        (* 演習問題 2-1 で追加 *)
+  | "&gt;" -&gt; Some GT        (* 演習問題 2-1 で追加 *)
+  | "-&gt;" -&gt; Some ARROW
+  | _ -&gt; None
 </pre>
 
 <p>
-条件式の <code>pos + 1 &lt; len</code> を <code>s.[pos + 1] = '&gt;'</code> より左に置いている点が重要である。OCaml の <code>&amp;&amp;</code> は左から順に評価し、左辺が <code>false</code> であれば右辺を評価しない。そのため、入力文字列の末尾が <code>'-'</code> の場合でも範囲外アクセスを起こさずにこの分岐を抜け、直後の <code>token_of_char</code> 分岐で <code>MINUS</code> として読み取られる。
+続けて、<code>lex</code> 内の <code>else</code> 分岐（これまで <code>token_of_char</code> を呼び出していた箇所）を、次の2つの分岐に置き換える。
+</p>
+
+<pre>
+            else if is_symbol_char c
+              then
+                (* 演算子記号が続く限りまとめて切り出し、トークンに変換する *)
+                let (sym, next_pos) = read_symbol s len pos in
+                (match token_of_symbol sym with
+                 | Some tok -&gt; loop next_pos (tok :: acc)
+                 | None -&gt; Error ("Lex error: unknown symbol " ^ sym))
+            else
+              (* 1文字の区切り文字をトークンに変換する *)
+              (match token_of_delim c with
+               | Some tok -&gt; loop (pos + 1) (tok :: acc)
+               | None -&gt; Error ("Lex error: unknown char " ^ String.make 1 c))
+</pre>
+
+<p>
+この変更により、2文字以上の記号（<code>&lt;=</code>・<code>&gt;=</code>・<code>&lt;&gt;</code>・<code>&lt;|&gt;</code> など）を追加するときは <code>token_of_symbol</code> に分岐を1行足すだけで対応できる。将来ユーザー定義演算子を導入する場合も、第4章で識別子を追加したときと同様に、<code>token_of_symbol</code> の返り値を <code>token</code> 型へ変えて既定分岐 <code>_</code> で演算子トークンを返す形へそのまま拡張できる。
 </p>
 
 <p>
-また、<code>'-'</code> の直後が <code>'&gt;'</code> のときは2文字分を消費するため、<code>loop</code> には <code>pos + 1</code> ではなく <code>pos + 2</code> を渡す。
+一方で、記号文字が空白や括弧なしで並んだ入力は1つの記号列として切り出される。そのため、第4章まで1文字ずつ分割されて成功していた <code>1+-2</code> や <code>let x=-1 in x</code> のような入力は、本章からはそれぞれ未登録の記号 <code>"+-"</code> と <code>"=-"</code> に対する字句解析エラーになる。実際の OCaml と同様に、演算子と単項マイナスを並べる場合は <code>1 + -2</code> や <code>let x = -1 in x</code> のように空白か括弧で区切って記述する。
 </p>
 
 <p>
-次の式を実行し、<code>fun</code>、<code>-&gt;</code>、<code>-</code> の字句解析が意図通りに動くことを確認する。
+次の式を実行し、<code>fun</code>、<code>-&gt;</code>、<code>-</code>、括弧、および連続した演算子記号の字句解析を確認する。
 </p>
 
 <pre>
@@ -2304,19 +2370,37 @@ lex "fun x-&gt;x+1";;
 (* Ok [IDENT "x"; MINUS; INT 1; EOF] *)
 lex "x-1";;
 
-(* 末尾が '-' の場合でも範囲外エラーにならず MINUS になる *)
 (* Ok [MINUS; EOF] *)
 lex "-";;
 
 (* Ok [ARROW; EOF] *)
 lex "-&gt;";;
 
-(* 先頭の '-' は MINUS、続く "-&gt;" は ARROW になる *)
-(* Ok [MINUS; ARROW; EOF] *)
-lex "--&gt;";;
+(* '(' と ')' は token_of_delim で1文字ずつ切られる *)
+(* Ok [IDENT "f"; LPAREN; MINUS; INT 1; RPAREN; EOF] *)
+lex "f (-1)";;
+
+(* Ok [LPAREN; LPAREN; INT 1; RPAREN; RPAREN; EOF] *)
+lex "((1))";;
 
 (* Ok [IDENT "fun1"; EOF] *)
 lex "fun1";;
+
+(* 記号が連続すると1つの記号列として読まれ、未登録ならエラーになる *)
+(* Error "Lex error: unknown symbol --&gt;" *)
+lex "--&gt;";;
+
+(* Error "Lex error: unknown symbol +-" *)
+lex "1+-2";;
+
+(* Ok [INT 1; PLUS; MINUS; INT 2; EOF] *)
+lex "1 + -2";;
+
+(* Error "Lex error: unknown symbol =-" *)
+lex "let x=-1 in x";;
+
+(* Ok [LET; IDENT "x"; EQ; MINUS; INT 1; IN; IDENT "x"; EOF] *)
+lex "let x = -1 in x";;
 </pre>
 
 <h4>5-2. 構文解析器 <code>parse</code> の拡張</h4>
@@ -2560,12 +2644,12 @@ parse_string "f fun x -&gt; x";;
 <h5>演習問題 5-1：2文字の比較演算子 <code>&lt;=</code>・<code>&gt;=</code>・<code>&lt;&gt;</code> を追加する</h5>
 
 <p>
-<code>5-1-2</code> で実装した <code>-&gt;</code> の2文字判定を応用し、比較演算子 <code>&lt;=</code>（以下）、<code>&gt;=</code>（以上）、<code>&lt;&gt;</code>（等しくない）を字句解析器と構文解析器に追加せよ。
+<code>5-1-2</code> で導入した <code>token_of_symbol</code> を用い、比較演算子 <code>&lt;=</code>（以下）、<code>&gt;=</code>（以上）、<code>&lt;&gt;</code>（等しくない）を字句解析器と構文解析器に追加せよ。
 </p>
 
 <ul>
 <li><code>token</code> 型と <code>string_of_token</code> に <code>LE</code>（<code>"&lt;="</code>）・<code>GE</code>（<code>"&gt;="</code>）・<code>NEQ</code>（<code>"&lt;&gt;"</code>）を追加する。</li>
-<li><code>lex</code> の <code>token_of_char</code> を呼ぶ <code>else</code> 分岐の直前に、<code>pos + 1 &lt; len</code> を確認したうえで <code>&lt;=</code>・<code>&lt;&gt;</code>・<code>&gt;=</code> を読む分岐を追加する。演習問題 2-1 の <code>&lt;</code> と <code>&gt;</code> が未実装の場合は、同時に追加してもよい。</li>
+<li><code>token_of_symbol</code> に <code>"&lt;=" -&gt; Some LE</code>、<code>"&gt;=" -&gt; Some GE</code>、<code>"&lt;&gt;" -&gt; Some NEQ</code> の分岐を追加する。演習問題 2-1 の <code>&lt;</code> と <code>&gt;</code> が未実装の場合は、同時に追加してもよい。</li>
 <li><code>exp</code> 型に <code>Le of exp * exp</code>・<code>Ge of exp * exp</code>・<code>Neq of exp * exp</code> を追加し、<code>comp_expr</code> に <code>=</code> と同じ優先度・左結合で組み込む。</li>
 </ul>
 

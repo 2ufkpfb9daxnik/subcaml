@@ -70,6 +70,8 @@ type token =
   | ELSE
   | LET
   | IN
+  | FUN
+  | ARROW
   | EOF           (* 入力の終端 *)
 
 (* string_of_token : token -> string *)
@@ -93,25 +95,52 @@ let string_of_token t =
   | ELSE    -> "else"
   | LET     -> "let"
   | IN      -> "in"
+  | FUN     -> "fun"
+  | ARROW   -> "->"
   | EOF     -> "EOF"
 
 
 (* 文字列全体を先頭から走査する *)
 
-(* 1文字の記号を対応するトークンに変換する *)
-(* token_of_char : char -> token option *)
-let token_of_char c =
+(* 常に1文字で独立する区切り文字をトークンに変換する *)
+(* token_of_delim : char -> token option *)
+let token_of_delim c =
   match c with
-  | '+' -> Some PLUS
-  | '-' -> Some MINUS
-  | '*' -> Some TIMES
-  | '/' -> Some DIV
   | '(' -> Some LPAREN
   | ')' -> Some RPAREN
-  | '=' -> Some EQ
-  | '<' -> Some LT
-  | '>' -> Some GT
-  | _   -> None
+  | _ -> None
+
+(* 演算子記号を構成する文字か判定する *)
+(* is_symbol_char : char -> bool *)
+let is_symbol_char c =
+  match c with
+  | '+' | '-' | '*' | '/' | '=' | '<' | '>' | '|' | '&'
+  | '!' | '@' | '$' | '%' | '^' | '?' | ':' | '.' -> true
+  | _ -> false
+
+(* startの位置から記号文字が続く間だけ読み進め、文字列と次の位置を返す *)
+(* read_symbol : string -> int -> int -> string * int *)
+let read_symbol s len start =
+  let rec loop pos =
+    if pos < len && is_symbol_char s.[pos]
+      then loop (pos + 1)
+      else (String.sub s start (pos - start), pos)
+  in 
+  loop start 
+
+(* 記号文字列を対応するトークンに変換する *)
+(* token_of_sybmol : string -> token option *)
+let token_of_symbol sym =
+  match sym with
+  | "+"  -> Some PLUS
+  | "-"  -> Some MINUS
+  | "*"  -> Some TIMES
+  | "/"  -> Some DIV
+  | "="  -> Some EQ
+  | "<"  -> Some LT
+  | ">"  -> Some GT
+  | "->" -> Some ARROW
+  | _    -> None
 
 (* 単語を対応するトークンに変換する *)
 (* token_of_word : string -> token option *)
@@ -124,6 +153,7 @@ let token_of_word w =
   | "else"  -> ELSE
   | "let"   -> LET
   | "in"    -> IN
+  | "fun"   -> FUN
   | _       -> IDENT w
 
 (* 文字列全体を先頭から走査し、トークンのリストに変換する *)
@@ -139,8 +169,7 @@ let lex s =
         if is_space c
           then loop (pos + 1) acc (* 空白文字はトークンにせず、位置を1つ進めて次を読む*)
           else if is_digit c
-            then
-              (* 数字が続く限りまとめて整数トークンにし、数字の直後の位置から再開する *)
+            then (* 数字が続く限りまとめて整数トークンにし、数字の直後の位置から再開する *)
               let (n, next_pos) = read_int s len pos in
               loop next_pos (INT n :: acc)
             else if is_alpha c
@@ -148,15 +177,16 @@ let lex s =
                 (* 英数字・アンダースコアが続く限りまとめて単語にし、予約語または識別子トークンに変換する *)
                 let (word, next_pos) = read_word s len pos in
                 loop next_pos (token_of_word word :: acc)
-              else
-                (* 1文字の記号かどうかを調べる *)
-                match token_of_char c with
-                | Some tok -> loop (pos + 1) (tok :: acc) (* 対応する記号トークンを先頭に追加し、位置を1つ進める *)
-                | None -> (* 空白、数字、英単語、既知の記号のいずれでもない不正な数字 *)
-                    Error ("Lex error: unexpected character '"
-                              ^ String.make 1 c
-                              ^ "' at position "
-                              ^ string_of_int pos)
+              else if is_symbol_char c
+                then (* 演算子記号が続く限りまとめて切り出し、トークンに変換する*)
+                let (sym, next_pos) = read_symbol s len pos in
+                (match token_of_symbol sym with
+                 | Some tok -> loop next_pos (tok :: acc)
+                 | None -> Error ("Lex error: unknown symbol " ^ sym))
+                else (* 1文字の区切り文字をトークンに変換する *)
+                  (match token_of_delim c with
+                   | Some tok -> loop (pos + 1) (tok :: acc)
+                   | None -> Error ("Lex error: unknown char" ^ String.make 1 c))
   in loop 0 []
 
 
