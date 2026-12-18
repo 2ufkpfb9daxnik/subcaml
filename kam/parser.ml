@@ -62,6 +62,11 @@ type token =
   | TRUE
   | FALSE
   | EQ
+  | LT
+  | GT
+  | IF
+  | THEN
+  | ELSE
   | EOF           (* 入力の終端 *)
 
 (* string_of_token : token -> string *)
@@ -77,6 +82,11 @@ let string_of_token t =
   | TRUE   -> "true"
   | FALSE  -> "false"
   | EQ     -> "="
+  | LT     -> "<"
+  | GT     -> ">"
+  | IF     -> "if"
+  | THEN   -> "then"
+  | ELSE   -> "else"
   | EOF    -> "EOF"
 
 
@@ -93,15 +103,20 @@ let token_of_char c =
   | '(' -> Some LPAREN
   | ')' -> Some RPAREN
   | '=' -> Some EQ
+  | '<' -> Some LT
+  | '>' -> Some GT
   | _   -> None
 
 (* 単語を対応するトークンに変換する *)
 (* token_of_word : string -> token option *)
 let token_of_word w = 
   match w with
-  | "true" -> Some TRUE
+  | "true"  -> Some TRUE
   | "false" -> Some FALSE
-  | _ -> None
+  | "if"    -> Some IF
+  | "then"  -> Some THEN
+  | "else"  -> Some ELSE
+  | _       -> None
 
 (* 文字列全体を先頭から走査し、トークンのリストに変換する *)
 (* lex : string -> (token list, string) result *)
@@ -155,6 +170,9 @@ type exp =
   | Times of exp * exp
   | Div of exp * exp
   | Eq of exp * exp
+  | Lt of exp * exp
+  | Gt of exp * exp
+  | If of exp * exp * exp
 
 (* トークン列を受け取り、(解析結果 * 残りのトークン列)か、エラーメッセージを返す型 *)
 type 'a parser = token list -> ('a * token list, string) result
@@ -227,7 +245,7 @@ let bool_expr =
 let rec paren_expr tokens =
   (let* _ = expect LPAREN in
    (* 開括弧の後ろにある式全体を解析する *)
-   let* e = comp_expr in
+   let* e = if_expr in
    (* 閉じ括弧を消費して、内側の構文木 e だけを返す*)
    let* _ = expect RPAREN in
    return e)
@@ -302,6 +320,14 @@ and comp_expr tokens =
       let* e2 = plus_minus_expr in
       loop (Eq (e1, e2)))
      <|>
+    ((let* _ = expect LT in
+      let* e2 = plus_minus_expr in
+      loop (Lt (e1, e2))))
+     <|>
+    ((let* _ = expect GT in
+      let* e2 = plus_minus_expr in
+      loop (Gt (e1, e2))))
+     <|>
      (* 後ろに = に続いていなければ、これまでの構文木 e1 を確定して返す *)
      return e1)
        tokens
@@ -311,13 +337,27 @@ and comp_expr tokens =
    loop e1)
     tokens
 
+(* if 式 (if e1 then e2 else e3) または比較式を解析する *)
+and if_expr tokens =
+  match tokens with
+  | IF :: rest ->
+    (* 先頭の if を消費し、残りのトークン列から e1, then, e2, else, e3 を順に読む *)
+    (let* e1 = if_expr in
+     let* _ = expect THEN in
+     let* e2 = if_expr in
+     let* _ = expect ELSE in
+     let* e3 = if_expr in
+     return (If (e1, e2, e3)))
+      rest
+  | _ -> comp_expr tokens (* 先頭が IF でなければ比較式として解析する *)
+
 
 (* 文字列を構文解析し、抽象構文木を返す *)
 (* parse : token list -> (exp, string) result *)
 let parse tokens =
   (* 式全体を解析し、末尾の EOF まで過不足無く消費できたかを確認するパーサ *)
   let full_parser =
-    let* e = comp_expr in
+    let* e = if_expr in
     let* _ = expect EOF in
     return e
   in

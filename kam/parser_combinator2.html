@@ -1453,6 +1453,680 @@ and times_div_expr tokens =
 
 </details>
 
+<h3>3. 条件分岐（<code>if</code> 式）の追加</h3>
+
+<p>
+第2章で真偽値と比較演算子を追加し、条件を表す式を構文木にできるようになった。本章では、条件分岐 <code>if e1 then e2 else e3</code> を字句解析器と構文解析器の両方に追加する。
+</p>
+
+<p>
+作業は次の2つの節に分けて進める。
+</p>
+
+<ul>
+<li><b>3-1. 字句解析器 <code>lex</code> の拡張：</b><code>token</code> 型と <code>string_of_token</code> に <code>IF</code>・<code>THEN</code>・<code>ELSE</code> を追加し、<code>token_of_word</code> にキーワード <code>"if"</code>・<code>"then"</code>・<code>"else"</code> を登録する。</li>
+<li><b>3-2. 構文解析器 <code>parse</code> の拡張：</b><code>exp</code> 型に <code>If</code> を追加し、<code>comp_expr</code> より優先順位の低い階層として <code>if_expr</code> を実装する。最後に、<code>paren_expr</code> と <code>parse</code> の呼び出し先を <code>comp_expr</code> から <code>if_expr</code> へ変更し、<code>parse_string</code> で動作を確認する。</li>
+</ul>
+
+<h4>3-1. 字句解析器 <code>lex</code> の拡張</h4>
+
+<p>
+<code>if</code>・<code>then</code>・<code>else</code> はいずれも英字のみからなるキーワードである。第2章の <code>2-1-3</code> で <code>is_alpha</code>・<code>is_alnum</code>・<code>read_word</code>・<code>token_of_word</code> をすでに実装しているため、<code>lex</code> 本体の走査ループを変更する必要はない。<code>token</code> 型・<code>string_of_token</code>・<code>token_of_word</code> の3箇所に追記するだけで対応できる。
+</p>
+
+<h5>3-1-1. <code>token</code> 型と表示関数の拡張</h5>
+
+<p>
+既存の <code>token</code> 型定義に、<code>if</code> を表す <code>IF</code>、<code>then</code> を表す <code>THEN</code>、<code>else</code> を表す <code>ELSE</code> を追加し、<code>string_of_token</code> にも同じ順序で各分岐を追加する。次のコードにある <code>MOD</code> は演習問題 2-3、<code>LT</code> と <code>GT</code> は演習問題 2-1 で追加した構成子であるため、未実装の場合は該当行を省略する。
+</p>
+
+<pre>
+(* トークンの型を定義する *)
+type token =
+  | INT of int
+  | PLUS
+  | MINUS
+  | TIMES
+  | DIV
+  | MOD           (* 演習問題 2-3 で追加 *)
+  | LPAREN
+  | RPAREN
+  | TRUE
+  | FALSE
+  | IF            (* 追加: if *)
+  | THEN          (* 追加: then *)
+  | ELSE          (* 追加: else *)
+  | EQ
+  | LT            (* 演習問題 2-1 で追加 *)
+  | GT            (* 演習問題 2-1 で追加 *)
+  | EOF
+
+(* string_of_token : token -&gt; string *)
+let string_of_token t =
+  match t with
+  | INT n -&gt; string_of_int n
+  | PLUS -&gt; "+"
+  | MINUS -&gt; "-"
+  | TIMES -&gt; "*"
+  | DIV -&gt; "/"
+  | MOD -&gt; "mod"    (* 演習問題 2-3 で追加 *)
+  | LPAREN -&gt; "("
+  | RPAREN -&gt; ")"
+  | TRUE -&gt; "true"
+  | FALSE -&gt; "false"
+  | IF -&gt; "if"      (* 追加 *)
+  | THEN -&gt; "then"  (* 追加 *)
+  | ELSE -&gt; "else"  (* 追加 *)
+  | EQ -&gt; "="
+  | LT -&gt; "&lt;"       (* 演習問題 2-1 で追加 *)
+  | GT -&gt; "&gt;"       (* 演習問題 2-1 で追加 *)
+  | EOF -&gt; "EOF"
+</pre>
+
+<p>
+<code>string_of_token</code> の返り値は、ソースコード上の表記と同じ <code>"if"</code>・<code>"then"</code>・<code>"else"</code> に揃える。構文エラー時に <code>expect THEN</code> や <code>expect ELSE</code> が失敗すると、ここで返した文字列がそのままエラーメッセージに表示される。
+</p>
+
+<h5>3-1-2. キーワード <code>if</code>・<code>then</code>・<code>else</code> の読み取り</h5>
+
+<p>
+既存の <code>token_of_word</code> に、<code>"if"</code>・<code>"then"</code>・<code>"else"</code> の3つの分岐を追加する。
+</p>
+
+<pre>
+(* 単語を対応するトークンに変換する *)
+(* token_of_word : string -&gt; token option *)
+let token_of_word w =
+  match w with
+  | "true" -&gt; Some TRUE
+  | "false" -&gt; Some FALSE
+  | "mod" -&gt; Some MOD     (* 演習問題 2-3 で追加 *)
+  | "if" -&gt; Some IF       (* 追加 *)
+  | "then" -&gt; Some THEN   (* 追加 *)
+  | "else" -&gt; Some ELSE   (* 追加 *)
+  | _ -&gt; None
+</pre>
+
+<p>
+次の式を実行し、3つのキーワードが独立したトークンへ変換されること、および後ろに数字やアンダースコアが続く単語を誤って分割しないことを確認する。
+</p>
+
+<pre>
+(* Ok [IF; TRUE; THEN; INT 1; ELSE; INT 2; EOF] *)
+lex "if true then 1 else 2";;
+
+(* キーワードの後ろに数字が続くため、1つの未知の単語として字句解析エラーになる *)
+lex "if1";;
+
+(* キーワードの後ろにアンダースコアと英字が続くため、1つの未知の単語として字句解析エラーになる *)
+lex "then_expr";;
+</pre>
+
+<h4>3-2. 構文解析器 <code>parse</code> の拡張</h4>
+
+<p>
+本節では、<code>exp</code> 型に条件分岐の構成子を追加し、<code>if e1 then e2 else e3</code> を解析する <code>if_expr</code> を実装する。その後、式全体を読み取る2箇所の呼び出し先を <code>if_expr</code> へ更新する。
+</p>
+
+<h5>3-2-1. 抽象構文木 <code>exp</code> の拡張</h5>
+
+<p>
+既存の <code>exp</code> 型定義の末尾に、条件式 <code>e1</code>、条件が真のときの式 <code>e2</code>、偽のときの式 <code>e3</code> の3つを保持する構成子 <code>If of exp * exp * exp</code> を追加する。<code>Mod</code> は演習問題 2-3、<code>Lt</code> と <code>Gt</code> は演習問題 2-1 で追加した構成子である。
+</p>
+
+<pre>
+type exp =
+  | IntLit of int
+  | BoolLit of bool
+  | Plus of exp * exp
+  | Minus of exp * exp
+  | Times of exp * exp
+  | Div of exp * exp
+  | Mod of exp * exp        (* 演習問題 2-3 で追加 *)
+  | Eq of exp * exp
+  | Lt of exp * exp         (* 演習問題 2-1 で追加 *)
+  | Gt of exp * exp         (* 演習問題 2-1 で追加 *)
+  | If of exp * exp * exp   (* 追加: if e1 then e2 else e3 *)
+</pre>
+
+<h5>3-2-2. <code>if</code> 式の解析</h5>
+
+<p>
+<code>if</code> 式は比較演算子 <code>=</code>・<code>&lt;</code>・<code>&gt;</code> よりも優先順位の低い構文として、<code>comp_expr</code> の外側に新しい関数 <code>if_expr</code> を設ける。これにより、たとえば <code>if 1 + 2 = 3 then 4 * 5 else 6 + 7</code> の条件式・真の枝・偽の枝に、四則演算や比較演算を含む式を括弧なしで書ける。
+</p>
+
+<p>
+<code>if_expr</code> の先頭トークンが <code>IF</code> のときは、次の順序でトークン列を読み進める。
+</p>
+
+<ol>
+<li>先頭の <code>IF</code> を消費する。</li>
+<li>条件式 <code>e1</code> を <code>if_expr</code> で解析する。</li>
+<li><code>expect THEN</code> で <code>THEN</code> を消費する。</li>
+<li>真のときの式 <code>e2</code> を <code>if_expr</code> で解析する。</li>
+<li><code>expect ELSE</code> で <code>ELSE</code> を消費する。</li>
+<li>偽のときの式 <code>e3</code> を <code>if_expr</code> で解析する。</li>
+<li><code>return (If (e1, e2, e3))</code> を返す。</li>
+</ol>
+
+<p>
+<code>e1</code>・<code>e2</code>・<code>e3</code> のいずれにも <code>comp_expr</code> ではなく <code>if_expr</code> を呼び出すことで、次の3つの入れ子構造がそのまま解析できる。
+</p>
+
+<ul>
+<li><code>if if true then false else true then 1 else 2</code>（条件式の中に <code>if</code> 式がある）</li>
+<li><code>if 0 &lt; 10 then if false then 3 else 4 else 5</code>（<code>then</code> 枝の中に <code>if</code> 式がある）</li>
+<li><code>if 1 = 2 then 10 else if 2 = 2 then 20 else 30</code>（<code>else if</code> の連鎖）</li>
+</ul>
+
+<p>
+本言語の <code>if</code> 式は <code>else</code> を省略できない文法であるため、<code>then</code> 枝の中に入れ子の <code>if</code> 式がある場合でも、どの <code>else</code> がどの <code>if</code> に対応するかに曖昧さは生じない。<code>if 0 &lt; 10 then if false then 3 else 4 else 5</code> では、内側の <code>if false then 3 else 4</code> が最初の <code>else 4</code> を消費してから終了し、残った <code>else 5</code> を外側の <code>if</code> が消費する。
+</p>
+
+<p>
+既存の <code>and comp_expr</code> の定義の直後（<code>let parse tokens</code> の直前）に、次の <code>and if_expr</code> を追加する。<code>paren_expr</code> から <code>if_expr</code> を呼び出し、<code>if_expr</code> から <code>comp_expr</code> などを経由して再び <code>paren_expr</code> へ戻る相互再帰になるため、<code>let rec paren_expr</code> から始まる相互再帰のまとまりに <code>and</code> で連結し、OCaml の <code>let rec</code> の右辺に関数呼び出しの結果を直接書けない制約を満たすため末尾の引数 <code>tokens</code> を明示する。
+</p>
+
+<pre>
+(* if 式 (if e1 then e2 else e3) または比較式を解析する *)
+(* if_expr : exp parser *)
+and if_expr tokens =
+  match tokens with
+  | IF :: rest -&gt;
+      (* 先頭の IF を消費し、残りのトークン列から e1, then, e2, else, e3 を順に読む *)
+      (let* e1 = if_expr in
+       let* _ = expect THEN in
+       let* e2 = if_expr in
+       let* _ = expect ELSE in
+       let* e3 = if_expr in
+       return (If (e1, e2, e3)))
+        rest
+  | _ -&gt;
+      (* 先頭が IF でなければ比較式として解析する *)
+      comp_expr tokens
+</pre>
+
+<p>
+この実装では、先頭が <code>IF</code> かどうかの判定に <code>&lt;|&gt;</code> ではなく <code>match tokens with | IF :: rest -&gt; ... | _ -&gt; ...</code> を使っている。もし <code>((let* _ = expect IF in ...) &lt;|&gt; comp_expr) tokens</code> のように <code>&lt;|&gt;</code> で書くと、<code>"if true then 1"</code> のように <code>else</code> を書き忘れた入力でも、<code>expect ELSE</code> の失敗後に <code>&lt;|&gt;</code> が <code>IF</code> を消費する前のトークン列へ戻って <code>comp_expr</code> を試してしまう。その結果、本来の <code>"Parse error: expected else but got EOF"</code> というメッセージが失われ、<code>comp_expr</code> が返す <code>"Parse error: expected ( but got if"</code> に上書きされる。<code>IF :: rest</code> で分岐しておけば、先頭が <code>IF</code> だった時点で比較式への巻き戻しは起きず、<code>then</code> や <code>else</code> の不足がそのままエラーメッセージに現れる。
+</p>
+
+<p>
+なお、構文木の段階では <code>e1</code> が真偽値か、<code>e2</code> と <code>e3</code> の型が一致しているかは検査しない。たとえば <code>if 1 then 2 else true</code> も構文解析では <code>If (IntLit 1, IntLit 2, BoolLit true)</code> を返し、型の不整合は後の型検査または評価の段階で検出する。
+</p>
+
+<h5>3-2-3. 呼び出し元の更新と動作確認</h5>
+
+<p>
+最も優先順位の低いパーサが <code>comp_expr</code> から <code>if_expr</code> へ変わったため、式全体を読み取る2箇所の呼び出し先を <code>if_expr</code> に書き換える。
+</p>
+
+<p>
+最初に、<code>let rec paren_expr</code> 内の <code>let* e = comp_expr in</code> を <code>let* e = if_expr in</code> に書き換える。この変更により、<code>(if true then 1 else 2) + 3</code> や <code>1 + (if true then 2 else 3)</code> のように括弧の中に <code>if</code> 式を含む式を解析できるようになる。なお、本章の優先順位階層では <code>plus_minus_expr</code> が <code>if_expr</code> を直接呼び出さないため、<code>1 + if true then 2 else 3</code> のように括弧を付けない書き方は構文エラーになる。
+</p>
+
+<pre>
+(* 括弧で囲まれた式 ( e ) を解析する *)
+(* paren_expr : exp parser *)
+let rec paren_expr tokens =
+  (let* _ = expect LPAREN in
+   (* 開括弧の後ろにある式全体を解析する *)
+   let* e = if_expr in
+   (* 閉じ括弧を消費して、内側の構文木 e だけを返す *)
+   let* _ = expect RPAREN in
+   return e)
+    tokens
+</pre>
+
+<p>
+次に、<code>let parse tokens</code> 内の <code>let* e = comp_expr in</code> も <code>let* e = if_expr in</code> に書き換える。<code>parse_string</code> は変更不要である。
+</p>
+
+<pre>
+(* トークン列を構文解析し、抽象構文木を返す *)
+(* parse : token list -&gt; (exp, string) result *)
+let parse tokens =
+  (* 式全体を解析し、末尾の EOF まで過不足無く消費できたかを確認するパーサ *)
+  let full_parser =
+    let* e = if_expr in
+    let* _ = expect EOF in
+    return e
+  in
+  match full_parser tokens with
+  | Ok (e, _) -&gt; Ok e (* 全てのトークンを正しく消費できたので構文木 e を返す *)
+  | Error msg -&gt; Error msg (* 構文エラーまたは末尾に余分なトークンが残っている場合 *)
+</pre>
+
+<p>
+次の式を実行し、基本的な <code>if</code> 式、比較式や四則演算との組み合わせ、入れ子、括弧付き、およびエラーメッセージを確認する。3つ目の <code>&lt;</code> を含む例は演習問題 2-1 を終えている場合に成功する。
+</p>
+
+<pre>
+(* 基本の確認: Ok (If (BoolLit true, IntLit 1, IntLit 2)) *)
+parse_string "if true then 1 else 2";;
+
+(* 比較式と四則演算の組み合わせ: Ok (If (Eq (IntLit 2, IntLit 1), Times (IntLit 1, IntLit 2), Times (IntLit 1, Plus (IntLit 2, IntLit 3)))) *)
+parse_string "if 2 = 1 then 1 * 2 else 1 * (2 + 3)";;
+
+(* then 枝の入れ子（演習問題 2-1 完了時）: Ok (If (Lt (IntLit 0, IntLit 10), If (BoolLit false, IntLit 3, IntLit 4), IntLit 5)) *)
+parse_string "if 0 &lt; 10 then if false then 3 else 4 else 5";;
+
+(* else if の連鎖: Ok (If (Eq (IntLit 1, IntLit 2), IntLit 10, If (Eq (IntLit 2, IntLit 2), IntLit 20, IntLit 30))) *)
+parse_string "if 1 = 2 then 10 else if 2 = 2 then 20 else 30";;
+
+(* 条件式内の入れ子: Ok (If (If (BoolLit true, BoolLit false, BoolLit true), IntLit 1, IntLit 2)) *)
+parse_string "if if true then false else true then 1 else 2";;
+
+(* else 枝の演算が if 全体に吸収される確認: Ok (If (BoolLit true, IntLit 1, Plus (IntLit 2, IntLit 3))) *)
+parse_string "if true then 1 else 2 + 3";;
+
+(* 括弧内の if 式: Ok (Plus (If (BoolLit true, IntLit 1, IntLit 2), IntLit 3)) *)
+parse_string "(if true then 1 else 2) + 3";;
+
+(* 型不整合でも構文木としては構築される式: Ok (If (IntLit 1, IntLit 2, BoolLit true)) *)
+parse_string "if 1 then 2 else true";;
+
+(* 構文エラーの確認: Error "Parse error: expected else but got EOF" *)
+parse_string "if true then 1";;
+
+(* 構文エラーの確認: Error "Parse error: expected then but got 1" *)
+parse_string "if true 1 else 2";;
+
+(* 構文エラーの確認: expect EOF が余分な else を検出する *)
+parse_string "if true then 1 else 2 else 3";;
+
+(* 構文エラーの確認: 右辺に括弧なしの if 式を置いているため expect EOF が + を検出する *)
+parse_string "1 + if true then 2 else 3";;
+</pre>
+
+<h5>演習問題 3-1（任意）：<code>string_of_exp</code> を拡張する</h5>
+
+<p>
+演習問題 1-2 および 2-2 で <code>string_of_exp</code> を実装した場合は、本章で追加した <code>If</code> の分岐を追加し、<code>If (e1, e2, e3)</code> が <code>"(if e1 then e2 else e3)"</code> の形式の文字列へ変換されるようにせよ。
+</p>
+
+
+
+<h3>4. 変数と <code>let</code> 式の追加</h3>
+
+<p>
+第3章までの実装で、整数、真偽値、四則演算、比較演算、<code>if</code> 式を解析できるようになった。本章では、変数 <code>x</code> と、変数を束縛する式 <code>let x = e1 in e2</code> を字句解析器と構文解析器に追加する。
+</p>
+
+<p>
+本章で扱う主な課題は、予約語と変数名の区別である。たとえば <code>if</code> や <code>let</code> を変数名として読み取ってしまうと、<code>if</code> 式や <code>let</code> 式を正しく解析できなくなる。本処理系の字句解析器はすでに <code>read_word</code> で単語全体を切り出してから <code>token_of_word</code> へ渡しているため、<code>token_of_word</code> に登録された単語だけをキーワードトークンへ変換し、それ以外の単語を識別子トークン <code>IDENT</code> へ変換することで、予約語と変数名を確実に分離できる。
+</p>
+
+<p>
+作業は次の2つの節に分けて進める。
+</p>
+
+<ul>
+<li><b>4-1. 字句解析器 <code>lex</code> の拡張：</b><code>token</code> 型と <code>string_of_token</code> に <code>LET</code>・<code>IN</code>・<code>IDENT</code> を追加し、<code>token_of_word</code> と <code>lex</code> を更新して予約語と識別子をトークン化する。</li>
+<li><b>4-2. 構文解析器 <code>parse</code> の拡張：</b><code>exp</code> 型に <code>Var</code> と <code>Let</code> を追加する。識別子を読み取る <code>ident_p</code> と変数を解析する <code>var_expr</code> を追加して <code>primary_expr</code> に組み込み、トップレベルの <code>expr</code> の下に <code>let_expr</code>・<code>if_expr</code>・<code>comp_expr</code> をまとめる。最後に <code>paren_expr</code> と <code>parse</code> の呼び出し先を <code>expr</code> へ更新し、<code>parse_string</code> で動作を確認する。</li>
+</ul>
+
+<h4>4-1. 字句解析器 <code>lex</code> の拡張</h4>
+
+<p>
+ <code>token</code> 型、<code>string_of_token</code>、<code>token_of_word</code>、および <code>lex</code> の4箇所を変更する。
+</p>
+
+<h5>4-1-1. <code>token</code> 型と表示関数の拡張</h5>
+
+<p>
+既存の <code>token</code> 型定義に、キーワード <code>let</code> を表す <code>LET</code>、キーワード <code>in</code> を表す <code>IN</code>、変数名を表す <code>IDENT of string</code> を追加する。あわせて <code>string_of_token</code> にも同じ順序で各分岐を追加する。次のコードにある <code>MOD</code> は演習問題 2-3、<code>LT</code> と <code>GT</code> は演習問題 2-1 で追加した構成子であるため、未実装の場合は該当行を省略する。
+</p>
+
+<pre>
+(* トークンの型を定義する *)
+type token =
+  | INT of int
+  | IDENT of string   (* 追加: 変数名 x, value1 など *)
+  | PLUS
+  | MINUS
+  | TIMES
+  | DIV
+  | MOD               (* 演習問題 2-3 で追加 *)
+  | LPAREN
+  | RPAREN
+  | TRUE
+  | FALSE
+  | IF
+  | THEN
+  | ELSE
+  | LET               (* 追加: let *)
+  | IN                (* 追加: in *)
+  | EQ
+  | LT                (* 演習問題 2-1 で追加 *)
+  | GT                (* 演習問題 2-1 で追加 *)
+  | EOF
+
+(* string_of_token : token -&gt; string *)
+let string_of_token t =
+  match t with
+  | INT n -&gt; string_of_int n
+  | IDENT x -&gt; x      (* 追加 *)
+  | PLUS -&gt; "+"
+  | MINUS -&gt; "-"
+  | TIMES -&gt; "*"
+  | DIV -&gt; "/"
+  | MOD -&gt; "mod"      (* 演習問題 2-3 で追加 *)
+  | LPAREN -&gt; "("
+  | RPAREN -&gt; ")"
+  | TRUE -&gt; "true"
+  | FALSE -&gt; "false"
+  | IF -&gt; "if"
+  | THEN -&gt; "then"
+  | ELSE -&gt; "else"
+  | LET -&gt; "let"      (* 追加 *)
+  | IN -&gt; "in"        (* 追加 *)
+  | EQ -&gt; "="
+  | LT -&gt; "&lt;"         (* 演習問題 2-1 で追加 *)
+  | GT -&gt; "&gt;"         (* 演習問題 2-1 で追加 *)
+  | EOF -&gt; "EOF"
+</pre>
+
+<p>
+<code>IDENT</code> は整数リテラルの <code>INT of int</code> と同様に、読み取った変数名の文字列を保持するため <code>string</code> 型の引数を持たせる。<code>string_of_token</code> の <code>IDENT x -&gt; x</code> では、他のトークンと揃えてソースコード上の表記をそのまま返す。
+</p>
+
+<h5>4-1-2. キーワード <code>let</code>・<code>in</code> と識別子の読み取り</h5>
+
+<p>
+これまでの <code>token_of_word</code> は、既知のキーワードなら <code>Some tok</code> を返し、それ以外の単語なら <code>None</code> を返して字句解析エラーにしていた。本章からは、既知のキーワード以外の単語はすべて識別子 <code>IDENT w</code> として有効になる。そのため、<code>token_of_word</code> の返り値の型を <code>token option</code> から <code>token</code> に変更し、<code>"let"</code> と <code>"in"</code> の分岐を追加したうえで、既定の分岐 <code>_</code> を <code>IDENT w</code> に書き換える。
+</p>
+
+<pre>
+(* 単語を対応する予約語トークンまたは識別子トークンに変換する *)
+(* token_of_word : string -&gt; token *)
+let token_of_word w =
+  match w with
+  | "true" -&gt; TRUE
+  | "false" -&gt; FALSE
+  | "mod" -&gt; MOD        (* 演習問題 2-3 で追加 *)
+  | "if" -&gt; IF
+  | "then" -&gt; THEN
+  | "else" -&gt; ELSE
+  | "let" -&gt; LET        (* 追加 *)
+  | "in" -&gt; IN          (* 追加 *)
+  | _ -&gt; IDENT w        (* 予約語以外の単語は識別子トークンにする *)
+</pre>
+
+<p>
+この変更により、<code>"true"</code>・<code>"false"</code>・<code>"if"</code>・<code>"then"</code>・<code>"else"</code>・<code>"let"</code>・<code>"in"</code>（および演習問題 2-3 の <code>"mod"</code>）は必ず予約語トークンになり、<code>IDENT</code> としては生成されない。一方、<code>"true1"</code> や <code>"if_expr"</code> のように予約語と同じ接頭辞を持っていても、<code>read_word</code> が単語全体を最後まで切り出すため、<code>_</code> 分岐に到達して <code>IDENT "true1"</code> や <code>IDENT "if_expr"</code> になる。なお、<code>rec</code> や <code>fun</code> など後の章で導入する予定のキーワードは、ここでは予約語に登録せず、各構文を追加する章で <code>token_of_word</code> に追加する。
+</p>
+
+<p>
+次に、<code>token_of_word</code> が常に <code>token</code> を返すようになったため、<code>lex</code> 内の <code>else if is_alpha c</code> 分岐を書き換える。これまで <code>option</code> 型をパターンマッチして <code>None</code> をエラーにしていた処理が不要になり、<code>token_of_word word</code> の結果をそのまま <code>acc</code> の先頭へ追加するだけになる。
+</p>
+
+<pre>
+            else if is_alpha c
+              then
+                (* 英数字・アンダースコアが続く限りまとめて単語にし、予約語または識別子トークンに変換する *)
+                let (word, next_pos) = read_word s len pos in
+                loop next_pos (token_of_word word :: acc)
+</pre>
+
+<p>
+次の式を実行し、<code>let</code>・<code>in</code>・変数名が意図したトークンへ変換されることを確認する。第2章と第3章では字句解析エラーになっていた <code>"true1"</code> や <code>"if_expr"</code> が、本章からは識別子トークンとして成功する。
+</p>
+
+<pre>
+(* Ok [LET; IDENT "x"; EQ; INT 10; IN; IDENT "x"; PLUS; INT 5; EOF] *)
+lex "let x = 10 in x + 5";;
+
+(* Ok [IDENT "true1"; EOF] *)
+lex "true1";;
+
+(* Ok [IDENT "if_expr"; EOF] *)
+lex "if_expr";;
+
+(* Ok [IDENT "value1"; EOF] *)
+lex "value1";;
+
+(* 予約語は IDENT にならず、LET トークンのまま出力される *)
+(* Ok [LET; LET; EQ; INT 1; IN; LET; PLUS; INT 1; EOF] *)
+lex "let let = 1 in let + 1";;
+</pre>
+
+<h4>4-2. 構文解析器 <code>parse</code> の拡張</h4>
+
+<p>
+本節では、<code>exp</code> 型に変数と <code>let</code> 式の構成子を追加し、変数を基本要素として解析できるようにする。その後、<code>let</code> 式と <code>if</code> 式をトップレベルのパーサ <code>expr</code> の下に統合する。
+</p>
+
+<h5>4-2-1. 抽象構文木 <code>exp</code> の拡張</h5>
+
+<p>
+既存の <code>exp</code> 型定義の末尾に、変数名を表す <code>Var of string</code> と、<code>let x = e1 in e2</code> を表す <code>Let of string * exp * exp</code> の2つの構成子を追加する。<code>Mod</code> は演習問題 2-3、<code>Lt</code> と <code>Gt</code> は演習問題 2-1 で追加した構成子である。
+</p>
+
+<pre>
+type exp =
+  | IntLit of int
+  | BoolLit of bool
+  | Plus of exp * exp
+  | Minus of exp * exp
+  | Times of exp * exp
+  | Div of exp * exp
+  | Mod of exp * exp             (* 演習問題 2-3 で追加 *)
+  | Eq of exp * exp
+  | Lt of exp * exp              (* 演習問題 2-1 で追加 *)
+  | Gt of exp * exp              (* 演習問題 2-1 で追加 *)
+  | If of exp * exp * exp
+  | Var of string                (* 追加: 変数 x *)
+  | Let of string * exp * exp    (* 追加: let x = e1 in e2 *)
+</pre>
+
+<p>
+<code>Let</code> の第1要素は、<code>let</code> の直後に現れる束縛先の変数名であるため、<code>exp</code> ではなく <code>string</code> 型としている。第2要素は変数に束縛される式 <code>e1</code>、第3要素はその束縛が有効な範囲の本体式 <code>e2</code> である。
+</p>
+
+<h5>4-2-2. 識別子トークンの読み取りと変数の解析</h5>
+
+<p>
+識別子トークン <code>IDENT x</code> は、変数の参照 <code>Var x</code> を作るときと、<code>let x = e1 in e2</code> の束縛先変数名 <code>x</code> を読むときの2箇所で使う。そこで、まず <code>int_p</code> と同じ形式で識別子文字列を取り出すパーサ <code>ident_p</code> を定義する。既存の <code>int_p</code> の定義の直後に次のコードを追加する。
+</p>
+
+<pre>
+(* 先頭のトークンが識別子 IDENT x であれば、その文字列 x と残りのトークン列を返す *)
+(* ident_p : string parser *)
+let ident_p tokens =
+  match tokens with
+  | IDENT x :: rest -&gt; Ok (x, rest) (* 識別子トークンから変数名 x を取り出し、残りのトークン列とともに返す *)
+  | tok :: _ -&gt; Error ("Parse error: expected identifier but got " (* 識別子以外のトークンが来ているためエラーを返す *)
+                          ^ string_of_token tok)
+  | [] -&gt; Error "Parse error: expected identifier but got empty input" (* トークン列が空になっている場合 *)
+</pre>
+
+<p>
+次に、<code>ident_p</code> を使って <code>Var x</code> の抽象構文木を作る <code>var_expr</code> を追加する。<code>int_expr</code> と同様に非再帰なパーサであるため、既存の <code>bool_expr</code> の定義の直後（<code>let rec paren_expr</code> の直前）に追加する。
+</p>
+
+<pre>
+(* 識別子トークンを読み取り、変数の抽象構文木 Var x を返す *)
+(* var_expr : exp parser *)
+let var_expr =
+  let* x = ident_p in
+  return (Var x)
+</pre>
+
+<p>
+続いて、<code>var_expr</code> を基本要素のパーサ <code>primary_expr</code> に組み込む。既存の <code>and primary_expr</code> の定義と直上のコメントを次のように書き換える。
+</p>
+
+<pre>
+(* 整数、真偽値、変数、または括弧で囲まれた式を解析する *)
+(* primary_expr : exp parser *)
+and primary_expr tokens =
+  (int_expr &lt;|&gt; bool_expr &lt;|&gt; var_expr &lt;|&gt; paren_expr) tokens
+</pre>
+
+<p>
+<code>var_expr</code> を追加したことで、<code>x + 1</code> や <code>-x</code> のような式を構文解析できるようになる。なお、変数 <code>x</code> が事前に束縛されているかどうかの確認は構文解析の役割ではなく、後の型検査または評価の段階で行う。したがって、単独の <code>x</code> や未束縛の変数を含む <code>x + 1</code> も、構文解析では成功して <code>Var "x"</code> や <code>Plus (Var "x", IntLit 1)</code> を返す。
+</p>
+
+<h5>4-2-3. <code>let</code> 式とトップレベル <code>expr</code> の解析</h5>
+
+<p>
+<code>let x = e1 in e2</code> は <code>if</code> 式と同じく、四則演算や比較演算より優先順位の低いトップレベルの構文である。そこで、式全体の入り口となるパーサ <code>expr</code> を新設し、先頭トークンに応じて <code>let_expr</code>・<code>if_expr</code>・<code>comp_expr</code> のいずれかへ振り分ける。
+</p>
+
+<p>
+<code>let_expr</code> は次の順序でトークン列を読み進める。
+</p>
+
+<ol>
+<li><code>expect LET</code> で <code>LET</code> を消費する。</li>
+<li><code>ident_p</code> で束縛先の変数名 <code>x</code> を読み取る。</li>
+<li><code>expect EQ</code> で <code>EQ</code> を消費する。</li>
+<li><code>expr</code> で変数に束縛される式 <code>e1</code> を解析する。</li>
+<li><code>expect IN</code> で <code>IN</code> を消費する。</li>
+<li><code>expr</code> で本体式 <code>e2</code> を解析する。</li>
+<li><code>return (Let (x, e1, e2))</code> を返す。</li>
+</ol>
+
+<p>
+比較演算子と同じ記号 <code>=</code> が <code>let x = e1 in e2</code> にも現れるが、<code>expect EQ</code> は <code>ident_p</code> の直後で1個だけ消費される。そのため、<code>let x = 1 = 2 in x</code> のように <code>e1</code> の中に比較演算子 <code>=</code> が含まれていても、<code>Let ("x", Eq (IntLit 1, IntLit 2), Var "x")</code> として曖昧さなく解析される。
+</p>
+
+<p>
+また、<code>e1</code>・<code>e2</code> および <code>if_expr</code> の <code>e1</code>・<code>e2</code>・<code>e3</code> のいずれからも <code>expr</code> を呼び出すため、<code>let x = 1 in let y = 2 in x + y</code> や <code>let x = if true then 1 else 2 in x + 3</code>、<code>if let x = true in x then 1 else 2</code> のように <code>let</code> 式と <code>if</code> 式を自由に入れ子にできる。
+</p>
+
+<p>
+既存の <code>and if_expr</code> を次の3つの関数（更新後の <code>if_expr</code>、新規の <code>let_expr</code>、新規の <code>expr</code>）に置き換える。いずれも相互再帰のまとまりに <code>and</code> で連結し、末尾の引数 <code>tokens</code> を明示する。
+</p>
+
+<pre>
+(* if 式 (if e1 then e2 else e3) を解析する *)
+(* if_expr : exp parser *)
+and if_expr tokens =
+  (let* _ = expect IF in
+   let* e1 = expr in
+   let* _ = expect THEN in
+   let* e2 = expr in
+   let* _ = expect ELSE in
+   let* e3 = expr in
+   return (If (e1, e2, e3)))
+    tokens
+
+(* let 式 (let x = e1 in e2) を解析する *)
+(* let_expr : exp parser *)
+and let_expr tokens =
+  (let* _ = expect LET in
+   let* x = ident_p in
+   let* _ = expect EQ in
+   let* e1 = expr in
+   let* _ = expect IN in
+   let* e2 = expr in
+   return (Let (x, e1, e2)))
+    tokens
+
+(* 式全体 (let 式・if 式・比較式) を解析する *)
+(* expr : exp parser *)
+and expr tokens =
+  match tokens with
+  | LET :: _ -&gt; let_expr tokens
+  | IF :: _ -&gt; if_expr tokens
+  | _ -&gt; comp_expr tokens
+</pre>
+
+<p>
+<code>expr</code> では、第3章の <code>if_expr</code> と同じく <code>let_expr &lt;|&gt; if_expr &lt;|&gt; comp_expr</code> ではなく、<code>match tokens with</code> で先頭トークンを確認して振り分けている。<code>&lt;|&gt;</code> を使うと、<code>"let let = 1 in let + 1"</code> や <code>"let x = 1"</code> のように途中の要素で失敗した際に <code>comp_expr</code> へ巻き戻り、本来のエラーメッセージが <code>comp_expr</code> のメッセージで上書きされてしまうためである。先頭が <code>LET</code> のときに <code>let_expr</code>、<code>IF</code> のときに <code>if_expr</code> を直接呼ぶことで、<code>ident_p</code> の <code>"expected identifier but got let"</code> や <code>expect IN</code> の <code>"expected in but got EOF"</code> がそのままエラーとして返る。
+</p>
+
+<p>
+なお、<code>let_expr</code> と <code>if_expr</code> の先頭にそれぞれ <code>expect LET</code> と <code>expect IF</code> を残しているため、両関数は単独でも <code>let</code> 式・<code>if</code> 式のパーサとして同じ <code>exp parser</code> 型で動作する。
+</p>
+
+<h5>4-2-4. 呼び出し元の更新と動作確認</h5>
+
+<p>
+式全体を表すトップレベルのパーサが <code>if_expr</code> から <code>expr</code> へ変わったため、<code>paren_expr</code> と <code>parse</code> の2箇所の呼び出し先を <code>expr</code> に書き換える。
+</p>
+
+<p>
+最初に、<code>let rec paren_expr</code> 内の <code>let* e = if_expr in</code> を <code>let* e = expr in</code> に書き換える。この変更により、<code>1 + (let x = 2 in x)</code> のように括弧の中に <code>let</code> 式を含む式を解析できる。
+</p>
+
+<pre>
+(* 括弧で囲まれた式 ( e ) を解析する *)
+(* paren_expr : exp parser *)
+let rec paren_expr tokens =
+  (let* _ = expect LPAREN in
+   (* 開括弧の後ろにある式全体を解析する *)
+   let* e = expr in
+   (* 閉じ括弧を消費して、内側の構文木 e だけを返す *)
+   let* _ = expect RPAREN in
+   return e)
+    tokens
+</pre>
+
+<p>
+次に、<code>let parse tokens</code> 内の <code>let* e = if_expr in</code> も <code>let* e = expr in</code> に書き換える。<code>parse_string</code> は変更不要である。
+</p>
+
+<pre>
+(* トークン列を構文解析し、抽象構文木を返す *)
+(* parse : token list -&gt; (exp, string) result *)
+let parse tokens =
+  (* 式全体を解析し、末尾の EOF まで過不足無く消費できたかを確認するパーサ *)
+  let full_parser =
+    let* e = expr in
+    let* _ = expect EOF in
+    return e
+  in
+  match full_parser tokens with
+  | Ok (e, _) -&gt; Ok e (* 全てのトークンを正しく消費できたので構文木 e を返す *)
+  | Error msg -&gt; Error msg (* 構文エラーまたは末尾に余分なトークンが残っている場合 *)
+</pre>
+
+<p>
+次の式を実行し、変数、<code>let</code> 式、<code>if</code> 式や比較演算子との組み合わせ、入れ子、括弧付き、および予約語のエラーメッセージを確認する。2つ目の <code>&lt;</code> を含む例は演習問題 2-1 を終えている場合に成功する。
+</p>
+
+<pre>
+(* 基本の確認: Ok (Let ("x", IntLit 10, Plus (Var "x", IntLit 5))) *)
+parse_string "let x = 10 in x + 5";;
+
+(* if 式と比較式の組み合わせ（演習問題 2-1 完了時）: Ok (Let ("value1", Times (IntLit 2, IntLit 3), If (Lt (Var "value1", IntLit 10), Var "value1", IntLit 0))) *)
+parse_string "let value1 = 2 * 3 in if value1 &lt; 10 then value1 else 0";;
+
+(* let 式の入れ子: Ok (Let ("x", IntLit 1, Let ("y", IntLit 2, Plus (Var "x", Var "y")))) *)
+parse_string "let x = 1 in let y = 2 in x + y";;
+
+(* e1 に if 式を含む場合: Ok (Let ("x", If (BoolLit true, IntLit 1, IntLit 2), Plus (Var "x", IntLit 3))) *)
+parse_string "let x = if true then 1 else 2 in x + 3";;
+
+(* e1 に比較演算子 = を含む場合: Ok (Let ("x", Eq (IntLit 1, IntLit 2), Var "x")) *)
+parse_string "let x = 1 = 2 in x";;
+
+(* if 式の条件式に let 式を含む場合: Ok (If (Let ("x", BoolLit true, Var "x"), IntLit 1, IntLit 2)) *)
+parse_string "if let x = true in x then 1 else 2";;
+
+(* 括弧内の let 式: Ok (Plus (IntLit 1, Let ("x", IntLit 2, Var "x"))) *)
+parse_string "1 + (let x = 2 in x)";;
+
+(* アンダースコア始まりや予約語を接頭辞に持つ識別子: Ok (Let ("_tmp", Var "true1", Var "_tmp")) *)
+parse_string "let _tmp = true1 in _tmp";;
+
+(* 構文エラーの確認: Error "Parse error: expected identifier but got let" *)
+parse_string "let let = 1 in let + 1";;
+
+(* 構文エラーの確認: Error "Parse error: expected in but got EOF" *)
+parse_string "let x = 1";;
+
+(* 構文エラーの確認: 右辺に括弧なしの let 式を置いているため expect EOF が + を検出する *)
+parse_string "1 + let x = 2 in x";;
+</pre>
+
+<h5>演習問題 4-1（任意）：<code>string_of_exp</code> を拡張する</h5>
+
+<p>
+これまでの任意の演習問題で <code>string_of_exp</code> を実装した場合は、本章で追加した <code>Var</code> と <code>Let</code> の分岐を追加し、<code>Var x</code> が <code>x</code>、<code>Let (x, e1, e2)</code> が <code>"(let x = e1 in e2)"</code> の形式の文字列へ変換されるようにせよ。
+</p>
 
 
 
