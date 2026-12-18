@@ -1970,7 +1970,39 @@ and primary_expr tokens =
 <h5>4-2-3. <code>let</code> 式とトップレベル <code>expr</code> の解析</h5>
 
 <p>
-<code>let x = e1 in e2</code> は <code>if</code> 式と同じく、四則演算や比較演算より優先順位の低いトップレベルの構文である。そこで、式全体の入り口となるパーサ <code>expr</code> を新設し、先頭トークンに応じて <code>let_expr</code>・<code>if_expr</code>・<code>comp_expr</code> のいずれかへ振り分ける。
+<code>let x = e1 in e2</code> は <code>if</code> 式と同じく、四則演算や比較演算より優先順位の低いトップレベルの構文である。
+</p>
+
+<p>
+本章までで実装するパーサの優先順位は、次の通りである。同じ行にある構文は同じ優先度である。
+</p>
+
+<pre>
+[優先度: 低]
+expr             : let x = e1 in e2   if e1 then e2 else e3
+        ↓
+comp_expr        : =   &lt;   &gt;       (左結合)
+        ↓
+plus_minus_expr  : +   -           (左結合)
+        ↓
+times_div_expr   : *   /   mod     (左結合)
+        ↓
+unary_expr       : -e              (右結合)
+        ↓
+primary_expr     : 整数  true/false  変数  (e)  ↑ expr に戻る
+[優先度: 高]
+</pre>
+
+<p>
+<code>expr</code> の行にある <code>let</code> 式と <code>if</code> 式は、それぞれ <code>let_expr</code> と <code>if_expr</code> が解析し、内部の <code>e1</code>・<code>e2</code>・<code>e3</code> では再び一番上の <code>expr</code> を呼び出す。
+</p>
+
+<p>
+途中の <code>plus_minus_expr</code> や <code>times_div_expr</code> から <code>expr</code> へ戻る矢印がないため、<code>1 + let x = 2 in x</code> のように括弧なしで右辺に <code>let</code> 式や <code>if</code> 式を置くことはできない。括弧 <code>(e)</code> の中だけが一番上の <code>expr</code> に戻るため、<code>1 + (let x = 2 in x)</code> は解析できる。
+</p>
+
+<p>
+そこで、式全体の入り口となるパーサ <code>expr</code> を新設し、先頭トークンに応じて <code>let_expr</code>・<code>if_expr</code>・<code>comp_expr</code> のいずれかへ振り分ける。
 </p>
 
 <p>

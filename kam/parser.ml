@@ -53,6 +53,7 @@ let read_word s len pos =
 (* トークンの型を定義する *)
 type token =
   | INT of int    (* 整数リテラル: 12, 42 など *)
+  | IDENT of string
   | PLUS          (* + *)
   | MINUS         (* - *)
   | TIMES         (* * *)
@@ -67,27 +68,32 @@ type token =
   | IF
   | THEN
   | ELSE
+  | LET
+  | IN
   | EOF           (* 入力の終端 *)
 
 (* string_of_token : token -> string *)
 let string_of_token t =
   match t with
-  | INT n  -> string_of_int n
-  | PLUS   -> "+"
-  | MINUS  -> "-"
-  | TIMES  -> "*"
-  | DIV    -> "/"
-  | LPAREN -> "("
-  | RPAREN -> ")"
-  | TRUE   -> "true"
-  | FALSE  -> "false"
-  | EQ     -> "="
-  | LT     -> "<"
-  | GT     -> ">"
-  | IF     -> "if"
-  | THEN   -> "then"
-  | ELSE   -> "else"
-  | EOF    -> "EOF"
+  | INT n   -> string_of_int n
+  | IDENT x -> x
+  | PLUS    -> "+"
+  | MINUS   -> "-"
+  | TIMES   -> "*"
+  | DIV     -> "/"
+  | LPAREN  -> "("
+  | RPAREN  -> ")"
+  | TRUE    -> "true"
+  | FALSE   -> "false"
+  | EQ      -> "="
+  | LT      -> "<"
+  | GT      -> ">"
+  | IF      -> "if"
+  | THEN    -> "then"
+  | ELSE    -> "else"
+  | LET     -> "let"
+  | IN      -> "in"
+  | EOF     -> "EOF"
 
 
 (* 文字列全体を先頭から走査する *)
@@ -111,12 +117,14 @@ let token_of_char c =
 (* token_of_word : string -> token option *)
 let token_of_word w = 
   match w with
-  | "true"  -> Some TRUE
-  | "false" -> Some FALSE
-  | "if"    -> Some IF
-  | "then"  -> Some THEN
-  | "else"  -> Some ELSE
-  | _       -> None
+  | "true"  -> TRUE
+  | "false" -> FALSE
+  | "if"    -> IF
+  | "then"  -> THEN
+  | "else"  -> ELSE
+  | "let"   -> LET
+  | "in"    -> IN
+  | _       -> IDENT w
 
 (* 文字列全体を先頭から走査し、トークンのリストに変換する *)
 (* lex : string -> (token list, string) result *)
@@ -137,15 +145,9 @@ let lex s =
               loop next_pos (INT n :: acc)
             else if is_alpha c
               then
-                (* 英数字・アンダースコアが続く限りまとめて単語にし、キーワードかどうか判定する *)
+                (* 英数字・アンダースコアが続く限りまとめて単語にし、予約語または識別子トークンに変換する *)
                 let (word, next_pos) = read_word s len pos in
-                (match token_of_word word with
-                 | Some tok -> loop next_pos (tok :: acc)
-                 | None ->
-                     Error ("Lex error: unexpected word '"
-                              ^ word
-                              ^ "' at position "
-                              ^ string_of_int pos))
+                loop next_pos (token_of_word word :: acc)
               else
                 (* 1文字の記号かどうかを調べる *)
                 match token_of_char c with
@@ -173,6 +175,8 @@ type exp =
   | Lt of exp * exp
   | Gt of exp * exp
   | If of exp * exp * exp
+  | Var of string
+  | Let of string * exp * exp
 
 (* トークン列を受け取り、(解析結果 * 残りのトークン列)か、エラーメッセージを返す型 *)
 type 'a parser = token list -> ('a * token list, string) result
@@ -225,6 +229,15 @@ let int_p tokens =
                           ^ string_of_token tok) 
   | [] -> Error "Parse error: expected integer but got empty input" (* トークン列が空になっている場合 *)
 
+(* 先頭のトークンが識別子 IDENT x であれば、その文字列 x と残りのトークン列を返す *)
+(* ident_p : string parser *)
+let ident_p tokens =
+  match tokens with
+  | IDENT x :: rest -> Ok (x, rest) (* 識別子トークンから変数名 x を取り出し、残りのトークン列とともに返す*)
+  | tok :: _ -> Error ("Parse error: expected identifier but got " (* 識別子以外のトークンが来ているためエラーを返す *)
+                          ^ string_of_token tok)
+  | [] -> Error "Parse error: expected identifier but got empty input" (* トークン列が空になっている場合 *)
+
 (* 整数トークンを読み取り、整数リテラルの抽象構文木 IntLit n を返す *)
 (* int_expr : exp parser *)
 let int_expr =
@@ -240,12 +253,18 @@ let bool_expr =
   (let* _  = expect FALSE in
    return (BoolLit false))
 
+(* 整数、真偽値、変数、または括弧で囲まれた式を解析する *)
+(* primary_expr : exp parser *)
+let var_expr =
+  let* x = ident_p in
+  return (Var x)
+
 (* 括弧で囲まれた式 ( e ) を解析する *)
 (* paren_expr : exp parser *)
 let rec paren_expr tokens =
   (let* _ = expect LPAREN in
    (* 開括弧の後ろにある式全体を解析する *)
-   let* e = if_expr in
+   let* e = expr in
    (* 閉じ括弧を消費して、内側の構文木 e だけを返す*)
    let* _ = expect RPAREN in
    return e)
@@ -254,7 +273,7 @@ let rec paren_expr tokens =
 (* 整数、真偽値、または括弧で囲まれた式を解析する *)
 (* primary_expr : exp parser *)
 and primary_expr tokens =
-  (int_expr <|> bool_expr <|> paren_expr) tokens
+  (int_expr <|> bool_expr <|> var_expr <|> paren_expr) tokens
 
 (* 単項マイナス (-e) または整数・括弧式を解析する *)
 (* unary_expr : exp parser *)
@@ -342,22 +361,41 @@ and if_expr tokens =
   match tokens with
   | IF :: rest ->
     (* 先頭の if を消費し、残りのトークン列から e1, then, e2, else, e3 を順に読む *)
-    (let* e1 = if_expr in
+    (let* e1 = expr in
      let* _ = expect THEN in
-     let* e2 = if_expr in
+     let* e2 = expr in
      let* _ = expect ELSE in
-     let* e3 = if_expr in
+     let* e3 = expr in
      return (If (e1, e2, e3)))
       rest
   | _ -> comp_expr tokens (* 先頭が IF でなければ比較式として解析する *)
 
+(* let 式 (let x = e1 in e2) を解析する *)
+(* let_expr : exp parser *)
+and let_expr tokens =
+  (let* _ = expect LET in
+   let* x = ident_p in
+   let* _ = expect EQ in
+   let* e1 = expr in
+   let* _ = expect IN in
+   let* e2 = expr in
+   return (Let (x, e1, e2)))
+    tokens
+
+(* 式全体 (let 式・if 式・比較式) を解析する *)
+(* expr : exp parser *)
+and expr tokens =
+  match tokens with
+  | LET :: _ -> let_expr tokens
+  | IF :: _ -> if_expr tokens
+  | _ -> comp_expr tokens  
 
 (* 文字列を構文解析し、抽象構文木を返す *)
 (* parse : token list -> (exp, string) result *)
 let parse tokens =
   (* 式全体を解析し、末尾の EOF まで過不足無く消費できたかを確認するパーサ *)
   let full_parser =
-    let* e = if_expr in
+    let* e = expr in
     let* _ = expect EOF in
     return e
   in
