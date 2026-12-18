@@ -120,15 +120,26 @@ let lex s =
               (* 数字が続く限りまとめて整数トークンにし、数字の直後の位置から再開する *)
               let (n, next_pos) = read_int s len pos in
               loop next_pos (INT n :: acc)
-            else
-              (* 1文字の記号かどうかを調べる *)
-              match token_of_char c with
-              | Some tok -> loop (pos + 1) (tok :: acc) (* 対応する記号トークンを先頭に追加し、位置を1つ進める *)
-              | None -> (* 空白、数字、既知の記号いずれでもない不正な文字 *)
-                  Error ("Lex error: unexpected character '"
-                            ^ String.make 1 c
-                            ^ "' at position "
-                            ^ string_of_int pos)
+            else if is_alpha c
+              then
+                (* 英数字・アンダースコアが続く限りまとめて単語にし、キーワードかどうか判定する *)
+                let (word, next_pos) = read_word s len pos in
+                (match token_of_word word with
+                 | Some tok -> loop next_pos (tok :: acc)
+                 | None ->
+                     Error ("Lex error: unexpected word '"
+                              ^ word
+                              ^ "' at position "
+                              ^ string_of_int pos))
+              else
+                (* 1文字の記号かどうかを調べる *)
+                match token_of_char c with
+                | Some tok -> loop (pos + 1) (tok :: acc) (* 対応する記号トークンを先頭に追加し、位置を1つ進める *)
+                | None -> (* 空白、数字、英単語、既知の記号のいずれでもない不正な数字 *)
+                    Error ("Lex error: unexpected character '"
+                              ^ String.make 1 c
+                              ^ "' at position "
+                              ^ string_of_int pos)
   in loop 0 []
 
 
@@ -138,10 +149,12 @@ let lex s =
 
 type exp =
   | IntLit of int
+  | BoolLit of bool
   | Plus of exp * exp
   | Minus of exp * exp
   | Times of exp * exp
   | Div of exp * exp
+  | Eq of exp * exp
 
 (* トークン列を受け取り、(解析結果 * 残りのトークン列)か、エラーメッセージを返す型 *)
 type 'a parser = token list -> ('a * token list, string) result
@@ -200,21 +213,30 @@ let int_expr =
   let* n = int_p in
   return (IntLit n)
 
+(* 真偽値トークンを読み取り、真偽値リテラルの抽象構文木 BoolLit を返す *)
+(* bool_expr : exp parser *)
+let bool_expr = 
+  (let* _ = expect TRUE in
+   return (BoolLit true))
+ <|>
+  (let* _  = expect FALSE in
+   return (BoolLit false))
+
 (* 括弧で囲まれた式 ( e ) を解析する *)
 (* paren_expr : exp parser *)
 let rec paren_expr tokens =
   (let* _ = expect LPAREN in
    (* 開括弧の後ろにある式全体を解析する *)
-   let* e = plus_minus_expr in
+   let* e = comp_expr in
    (* 閉じ括弧を消費して、内側の構文木 e だけを返す*)
    let* _ = expect RPAREN in
    return e)
     tokens
 
-(* 整数または括弧で囲まれた式を解析する *)
+(* 整数、真偽値、または括弧で囲まれた式を解析する *)
 (* primary_expr : exp parser *)
 and primary_expr tokens =
-  (int_expr <|> paren_expr) tokens
+  (int_expr <|> bool_expr <|> paren_expr) tokens
 
 (* 単項マイナス (-e) または整数・括弧式を解析する *)
 (* unary_expr : exp parser *)
@@ -271,13 +293,31 @@ and plus_minus_expr tokens =
    loop e1)
     tokens
 
+(* 比較演算子 = を左結合で解析する *)
+(* comp_expr : exp parser *)
+and comp_expr tokens =
+  let rec loop e1 tokens =
+    ((let* _ = expect EQ in
+      (* = に続く右辺の式 e2 を読み取り、Eq (e1, e2) を作って次へ進む *)
+      let* e2 = plus_minus_expr in
+      loop (Eq (e1, e2)))
+     <|>
+     (* 後ろに = に続いていなければ、これまでの構文木 e1 を確定して返す *)
+     return e1)
+       tokens
+  in
+  (* まず左端の式を読み取り、それを初期値として後続の演算子を畳み込む *)
+  (let* e1 = plus_minus_expr in
+   loop e1)
+    tokens
+
 
 (* 文字列を構文解析し、抽象構文木を返す *)
 (* parse : token list -> (exp, string) result *)
 let parse tokens =
   (* 式全体を解析し、末尾の EOF まで過不足無く消費できたかを確認するパーサ *)
   let full_parser =
-    let* e = plus_minus_expr in
+    let* e = comp_expr in
     let* _ = expect EOF in
     return e
   in
