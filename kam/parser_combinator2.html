@@ -2161,6 +2161,900 @@ parse_string "1 + let x = 2 in x";;
 </p>
 
 
+<h3>5. 無名関数と関数適用の追加</h3>
+
+<p>
+第4章までの実装で、整数、真偽値、四則演算、比較演算、<code>if</code> 式、変数、<code>let</code> 式を解析できるようになった。本章では、無名関数 <code>fun x -&gt; e</code> と関数適用 <code>e1 e2</code> を字句解析器と構文解析器に追加する。名前付き関数定義 <code>let f x = e1 in e2</code> と再帰関数定義 <code>let rec f x = e1 in e2</code> は第6章で扱う。
+</p>
+
+<p>
+本章で新しく扱う点は次の3つである。
+</p>
+
+<ul>
+<li><b>2文字の記号 <code>-&gt;</code> の字句解析：</b>これまでの記号はすべて1文字だったが、<code>-&gt;</code> は先頭の <code>-</code> の次の文字を確認してからトークンを決める必要がある。</li>
+<li><b>区切り記号のない左結合の関数適用：</b>関数適用 <code>f x y</code> には <code>+</code> や <code>*</code> のような記号がない。基本要素が続く限り、<code>App</code> を左結合で積み上げる。</li>
+<li><b>単項マイナスとの優先順位：</b><code>-f x</code> を <code>-(f x)</code> と解釈し、<code>f - 1</code> を <code>(f) - 1</code> と解釈するために、関数適用 <code>app_expr</code> を単項マイナス <code>unary_expr</code> と基本要素 <code>primary_expr</code> の間に配置する。</li>
+</ul>
+
+<ul>
+<li><b>5-1. 字句解析器 <code>lex</code> の拡張：</b><code>token</code> 型と <code>string_of_token</code> に <code>FUN</code> と <code>ARROW</code> を追加し、<code>token_of_word</code> に <code>"fun"</code> を登録する。<code>lex</code> に2文字記号 <code>-&gt;</code> の判定を追加する。</li>
+<li><b>5-2. 構文解析器 <code>parse</code> の拡張：</b><code>exp</code> 型に <code>Fun</code> と <code>App</code> を追加する。<code>app_expr</code> を新設して <code>unary_expr</code> から呼び出すようにし、<code>fun_expr</code> を新設してトップレベルの <code>expr</code> に組み込む。</li>
+</ul>
+
+<h4>5-1. 字句解析器 <code>lex</code> の拡張</h4>
+
+<p>
+無名関数 <code>fun x -&gt; e</code> の追加に必要なトークンは、キーワード <code>fun</code> と2文字の記号 <code>-&gt;</code> の2種類である。関数適用 <code>e1 e2</code> には専用のトークンは不要である。
+</p>
+
+<h5>5-1-1. <code>token</code> 型と表示関数の拡張</h5>
+
+<p>
+既存の <code>token</code> 型定義に、キーワード <code>fun</code> を表す <code>FUN</code> と記号 <code>-&gt;</code> を表す <code>ARROW</code> を追加する。あわせて <code>string_of_token</code> にも両方の分岐を追加する。次のコードにある <code>MOD</code> は演習問題 2-3、<code>LT</code> と <code>GT</code> は演習問題 2-1 で追加した構成子である。
+</p>
+
+<pre>
+(* トークンの型を定義する *)
+type token =
+  | INT of int
+  | IDENT of string
+  | PLUS
+  | MINUS
+  | TIMES
+  | DIV
+  | MOD               (* 演習問題 2-3 で追加 *)
+  | LPAREN
+  | RPAREN
+  | TRUE
+  | FALSE
+  | IF
+  | THEN
+  | ELSE
+  | LET
+  | IN
+  | FUN               (* 追加: fun *)
+  | ARROW             (* 追加: -&gt; *)
+  | EQ
+  | LT                (* 演習問題 2-1 で追加 *)
+  | GT                (* 演習問題 2-1 で追加 *)
+  | EOF
+
+(* string_of_token : token -&gt; string *)
+let string_of_token t =
+  match t with
+  | INT n -&gt; string_of_int n
+  | IDENT x -&gt; x
+  | PLUS -&gt; "+"
+  | MINUS -&gt; "-"
+  | TIMES -&gt; "*"
+  | DIV -&gt; "/"
+  | MOD -&gt; "mod"      (* 演習問題 2-3 で追加 *)
+  | LPAREN -&gt; "("
+  | RPAREN -&gt; ")"
+  | TRUE -&gt; "true"
+  | FALSE -&gt; "false"
+  | IF -&gt; "if"
+  | THEN -&gt; "then"
+  | ELSE -&gt; "else"
+  | LET -&gt; "let"
+  | IN -&gt; "in"
+  | FUN -&gt; "fun"      (* 追加 *)
+  | ARROW -&gt; "-&gt;"     (* 追加 *)
+  | EQ -&gt; "="
+  | LT -&gt; "&lt;"         (* 演習問題 2-1 で追加 *)
+  | GT -&gt; "&gt;"         (* 演習問題 2-1 で追加 *)
+  | EOF -&gt; "EOF"
+</pre>
+
+<h5>5-1-2. キーワード <code>fun</code> と2文字記号 <code>-&gt;</code> の読み取り</h5>
+
+<p>
+まず、既存の <code>token_of_word</code> に <code>"fun"</code> の分岐を追加する。この追加により、<code>"fun"</code> は識別子 <code>IDENT "fun"</code> ではなく予約語トークン <code>FUN</code> になる。<code>"fun1"</code> のように末尾に英数字が続く単語は、これまで通り <code>IDENT "fun1"</code> になる。
+</p>
+
+<pre>
+(* 単語を対応する予約語トークンまたは識別子トークンに変換する *)
+(* token_of_word : string -&gt; token *)
+let token_of_word w =
+  match w with
+  | "true" -&gt; TRUE
+  | "false" -&gt; FALSE
+  | "mod" -&gt; MOD        (* 演習問題 2-3 で追加 *)
+  | "if" -&gt; IF
+  | "then" -&gt; THEN
+  | "else" -&gt; ELSE
+  | "let" -&gt; LET
+  | "in" -&gt; IN
+  | "fun" -&gt; FUN        (* 追加 *)
+  | _ -&gt; IDENT w
+</pre>
+
+<p>
+次に、2文字記号 <code>-&gt;</code> を読み取る分岐を <code>lex</code> に追加する。既存の <code>token_of_char</code> は1文字の記号しか判定できないため、<code>lex</code> 内で <code>token_of_char</code> を呼び出している <code>else</code> 分岐の直前に、次の分岐を挿入する。
+</p>
+
+<pre>
+            else if c = '-' &amp;&amp; pos + 1 &lt; len &amp;&amp; s.[pos + 1] = '&gt;'
+              then
+                (* 2文字記号 -&gt; を ARROW トークンとして読み、位置を2進める *)
+                loop (pos + 2) (ARROW :: acc)
+</pre>
+
+<p>
+条件式の <code>pos + 1 &lt; len</code> を <code>s.[pos + 1] = '&gt;'</code> より左に置いている点が重要である。OCaml の <code>&amp;&amp;</code> は左から順に評価し、左辺が <code>false</code> であれば右辺を評価しない。そのため、入力文字列の末尾が <code>'-'</code> の場合でも範囲外アクセスを起こさずにこの分岐を抜け、直後の <code>token_of_char</code> 分岐で <code>MINUS</code> として読み取られる。
+</p>
+
+<p>
+また、<code>'-'</code> の直後が <code>'&gt;'</code> のときは2文字分を消費するため、<code>loop</code> には <code>pos + 1</code> ではなく <code>pos + 2</code> を渡す。
+</p>
+
+<p>
+次の式を実行し、<code>fun</code>、<code>-&gt;</code>、<code>-</code> の字句解析が意図通りに動くことを確認する。
+</p>
+
+<pre>
+(* Ok [FUN; IDENT "x"; ARROW; IDENT "x"; PLUS; INT 1; EOF] *)
+lex "fun x -&gt; x + 1";;
+
+(* 空白がなくても -&gt; が1つの ARROW トークンになる *)
+(* Ok [FUN; IDENT "x"; ARROW; IDENT "x"; PLUS; INT 1; EOF] *)
+lex "fun x-&gt;x+1";;
+
+(* Ok [IDENT "x"; MINUS; INT 1; EOF] *)
+lex "x-1";;
+
+(* 末尾が '-' の場合でも範囲外エラーにならず MINUS になる *)
+(* Ok [MINUS; EOF] *)
+lex "-";;
+
+(* Ok [ARROW; EOF] *)
+lex "-&gt;";;
+
+(* 先頭の '-' は MINUS、続く "-&gt;" は ARROW になる *)
+(* Ok [MINUS; ARROW; EOF] *)
+lex "--&gt;";;
+
+(* Ok [IDENT "fun1"; EOF] *)
+lex "fun1";;
+</pre>
+
+<h4>5-2. 構文解析器 <code>parse</code> の拡張</h4>
+
+<p>
+本節では、<code>exp</code> 型に無名関数と関数適用の構成子を追加し、優先順位の階層に関数適用 <code>app_expr</code> と無名関数 <code>fun_expr</code> を組み込む。
+</p>
+
+<h5>5-2-1. 抽象構文木 <code>exp</code> の拡張</h5>
+
+<p>
+既存の <code>exp</code> 型定義の末尾に、無名関数 <code>fun x -&gt; e</code> を表す <code>Fun of string * exp</code> と、関数適用 <code>e1 e2</code> を表す <code>App of exp * exp</code> の2つの構成子を追加する。
+</p>
+
+<pre>
+type exp =
+  | IntLit of int
+  | BoolLit of bool
+  | Plus of exp * exp
+  | Minus of exp * exp
+  | Times of exp * exp
+  | Div of exp * exp
+  | Mod of exp * exp             (* 演習問題 2-3 で追加 *)
+  | Eq of exp * exp
+  | Lt of exp * exp              (* 演習問題 2-1 で追加 *)
+  | Gt of exp * exp              (* 演習問題 2-1 で追加 *)
+  | If of exp * exp * exp
+  | Var of string
+  | Let of string * exp * exp
+  | Fun of string * exp          (* 追加: fun x -&gt; e *)
+  | App of exp * exp             (* 追加: e1 e2 *)
+</pre>
+
+<p>
+<code>Fun (x, body)</code> の第1要素 <code>x</code> は仮引数の名前であるため <code>string</code> 型であり、第2要素 <code>body</code> は関数本体の式であるため <code>exp</code> 型である。<code>App (e1, e2)</code> は、関数側の式 <code>e1</code> と引数側の式 <code>e2</code> の両方が任意の式になり得るため、どちらも <code>exp</code> 型である。
+</p>
+
+<p>
+なお、後の評価器では <code>Fun</code> を評価した結果としてクロージャを表す値（<code>FunVal</code>）を作るが、構文解析器が担当するのは <code>Fun</code> と <code>App</code> を含む <code>exp</code> 型の構文木を組み立てる段階までである。
+</p>
+
+<h5>5-2-2. 関数適用 <code>app_expr</code> と優先順位の更新</h5>
+
+<p>
+本章で追加する関数適用 <code>app_expr</code> と無名関数 <code>fun_expr</code> を含めた優先順位は、次の通りである。同じ行にある構文は同じ優先度であり、上から下へ進むほど優先度が高く、先に構文木へまとまる。
+</p>
+
+<pre>
+[優先度: 低]
+expr             : let x = e1 in e2   if e1 then e2 else e3   fun x -&gt; e
+        ↓
+comp_expr        : =   &lt;   &gt;       (左結合)
+        ↓
+plus_minus_expr  : +   -           (左結合)
+        ↓
+times_div_expr   : *   /   mod     (左結合)
+        ↓
+unary_expr       : -e              (右結合)
+        ↓
+app_expr         : f x             (左結合)
+        ↓
+primary_expr     : 整数  true/false  変数  (e)  ↑ expr に戻る
+[優先度: 高]
+</pre>
+
+<p>
+<code>app_expr</code> を <code>unary_expr</code> と <code>primary_expr</code> の間に配置する理由は、単項マイナスおよび二項演算子と関数適用の結合を OCaml と同じにするためである。
+</p>
+
+<ul>
+<li><code>-f x</code> は <code>unary_expr</code> が <code>-</code> を読んだ後に <code>unary_expr</code> から <code>app_expr</code> を呼ぶため、<code>Minus (IntLit 0, App (Var "f", Var "x"))</code>（つまり <code>-(f x)</code>）になる。</li>
+<li><code>f - 1</code> や <code>f -1</code> は、<code>app_expr</code> が引数として <code>unary_expr</code> ではなく <code>primary_expr</code> を読むため、<code>-</code> の手前で関数適用が終わり、<code>Minus (Var "f", IntLit 1)</code> になる。負の数を引数に渡すときは <code>f (-1)</code> のように括弧で囲む。</li>
+<li><code>f x * 2</code> は <code>times_div_expr</code> が <code>unary_expr</code> を通じて <code>app_expr</code> を呼ぶため、<code>Times (App (Var "f", Var "x"), IntLit 2)</code> になる。</li>
+</ul>
+
+<p>
+<code>f x y</code> は <code>(f x) y</code> を表すため、関数適用は左結合である。たとえば <code>app_expr</code> の内部で現在まで組み立てた構文木 <code>current</code> は、次のように更新される。
+</p>
+
+<pre>
+Var "f"
+  ↓ 次の引数 x を適用
+App (Var "f", Var "x")
+  ↓ 次の引数 y を適用
+App (App (Var "f", Var "x"), Var "y")
+</pre>
+
+<p>
+次の関数 <code>app_expr</code> を、既存の <code>and primary_expr</code> の定義の直後（<code>and unary_expr</code> の直前）に追加する。
+</p>
+
+<pre>
+(* 関数適用 (f x, f x y など) を左結合で解析する *)
+(* app_expr : exp parser *)
+and app_expr tokens =
+  let rec loop current tokens =
+    match tokens with
+    | INT _ :: _ | TRUE :: _ | FALSE :: _ | IDENT _ :: _ | LPAREN :: _ -&gt;
+        (let* arg = primary_expr in
+         loop (App (current, arg)))
+          tokens
+    | _ -&gt; return current tokens
+  in
+  (let* fn = primary_expr in
+   loop fn)
+    tokens
+</pre>
+
+<p>
+<code>loop</code> では、<code>primary_expr</code> の失敗を <code>&lt;|&gt;</code> で受けて <code>return current</code> へ戻すのではなく、<code>match tokens with</code> で次のトークンが基本要素の先頭になり得るか（<code>INT _</code>・<code>TRUE</code>・<code>FALSE</code>・<code>IDENT _</code>・<code>LPAREN</code>）を明示的に判定している。もし <code>&lt;|&gt;</code> を使うと、<code>f (1 + 2</code> のように括弧の途中で構文エラーが起きたときに <code>return current</code> へ巻き戻り、本来のエラーメッセージ <code>"expected ) but got EOF"</code> が <code>expect EOF</code> のエラー <code>"expected EOF but got ("</code> で上書きされてしまう。先頭トークンで分岐しておけば、<code>LPAREN</code> を見た時点で括弧内の解析に失敗したエラーがそのまま返る。今後 <code>primary_expr</code> に新しい基本要素を追加した場合は、この <code>match</code> の先頭トークンの並びにも該当トークンを追加する。
+</p>
+
+<p>
+次に、既存の <code>and unary_expr</code> で単項マイナスが先頭にない場合の呼び出し先を、<code>primary_expr</code> から <code>app_expr</code> に書き換える。<code>MINUS</code> を読む分岐は既存のままでよい。
+</p>
+
+<pre>
+(* 単項マイナス (-e) または関数適用を解析する *)
+(* unary_expr : exp parser *)
+and unary_expr tokens =
+  match tokens with
+  | MINUS :: _ -&gt;
+      (let* _ = expect MINUS in
+       let* e = unary_expr in
+       return (Minus (IntLit 0, e)))
+        tokens
+  | _ -&gt; app_expr tokens
+</pre>
+
+<h5>5-2-3. 無名関数 <code>fun_expr</code> と <code>expr</code> の更新</h5>
+
+<p>
+無名関数 <code>fun x -&gt; e</code> は、<code>let</code> 式や <code>if</code> 式と同じく優先順位の低いトップレベルの式である。<code>fun_expr</code> は次の順序でトークン列を読み進める。
+</p>
+
+<ol>
+<li><code>expect FUN</code> で <code>FUN</code> を消費する。</li>
+<li><code>ident_p</code> で仮引数名 <code>x</code> を読み取る。</li>
+<li><code>expect ARROW</code> で <code>ARROW</code> を消費する。</li>
+<li><code>expr</code> で関数本体の式 <code>body</code> を解析する。</li>
+<li><code>return (Fun (x, body))</code> を返す。</li>
+</ol>
+
+<p>
+本体 <code>body</code> に <code>expr</code> を呼び出すため、<code>fun x -&gt; x + 1</code> のような演算式だけでなく、<code>fun x -&gt; if x = 0 then 1 else x</code> や <code>fun x -&gt; let y = x + 1 in y * 2</code> のように <code>if</code> 式や <code>let</code> 式を本体に書ける。また、<code>fun x -&gt; fun y -&gt; x + y</code> のように無名関数を入れ子にすることで、2引数の関数（カリー化された関数）も表現できる。関数適用の側も左結合になっているため、<code>(fun x -&gt; fun y -&gt; x + y) 1 2</code> は <code>App (App (Fun (...), IntLit 1), IntLit 2)</code> として解析される。
+</p>
+
+<p>
+既存の <code>and expr</code> の直前に <code>and fun_expr</code> を追加し、<code>and expr</code> に <code>FUN :: _</code> の分岐を追加する。
+</p>
+
+<pre>
+(* 無名関数 (fun x -&gt; e) を解析する *)
+(* fun_expr : exp parser *)
+and fun_expr tokens =
+  (let* _ = expect FUN in
+   let* x = ident_p in
+   let* _ = expect ARROW in
+   let* body = expr in
+   return (Fun (x, body)))
+    tokens
+
+(* 式全体 (let 式・if 式・fun 式・比較式) を解析する *)
+(* expr : exp parser *)
+and expr tokens =
+  match tokens with
+  | LET :: _ -&gt; let_expr tokens
+  | IF :: _ -&gt; if_expr tokens
+  | FUN :: _ -&gt; fun_expr tokens
+  | _ -&gt; comp_expr tokens
+</pre>
+
+<p>
+<code>expr</code> の先頭トークン分岐に <code>FUN</code> を追加したことで、<code>let_expr</code>・<code>if_expr</code>・<code>paren_expr</code>・<code>parse</code>・<code>parse_string</code> は書き換えずに無名関数を扱える。
+</p>
+
+<h5>5-2-4. 動作確認</h5>
+
+<p>
+次の式を実行し、無名関数、左結合の関数適用、単項マイナスおよび二項演算子との優先順位、<code>let</code> 式・<code>if</code> 式との組み合わせ、および構文エラー時のメッセージを確認する。
+</p>
+
+<pre>
+(* 基本の無名関数: Ok (Fun ("x", Plus (Var "x", IntLit 1))) *)
+parse_string "fun x -&gt; x + 1";;
+
+(* 入れ子の無名関数: Ok (Fun ("x", Fun ("y", Plus (Var "x", Var "y")))) *)
+parse_string "fun x -&gt; fun y -&gt; x + y";;
+
+(* 本体に if 式を含む無名関数: Ok (Fun ("x", If (Eq (Var "x", IntLit 0), IntLit 1, Var "x"))) *)
+parse_string "fun x -&gt; if x = 0 then 1 else x";;
+
+(* 本体に let 式を含む無名関数: Ok (Fun ("x", Let ("y", Plus (Var "x", IntLit 1), Times (Var "y", IntLit 2)))) *)
+parse_string "fun x -&gt; let y = x + 1 in y * 2";;
+
+(* 左結合の関数適用: Ok (App (App (Var "f", Var "x"), Var "y")) *)
+parse_string "f x y";;
+
+(* 括弧付き引数: Ok (App (Var "f", Plus (Var "x", IntLit 1))) *)
+parse_string "f (x + 1)";;
+
+(* 無名関数の適用: Ok (App (Fun ("x", Plus (Var "x", IntLit 1)), IntLit 3)) *)
+parse_string "(fun x -&gt; x + 1) 3";;
+
+(* 関数適用は乗算より強い: Ok (Times (App (Var "f", Var "x"), IntLit 2)) *)
+parse_string "f x * 2";;
+
+(* 単項マイナスと関数適用: Ok (Minus (IntLit 0, App (Var "f", Var "x"))) *)
+parse_string "-f x";;
+
+(* 減算と負の引数: Ok (Minus (Var "f", IntLit 1)) *)
+parse_string "f - 1";;
+
+(* Ok (App (Var "f", Minus (IntLit 0, IntLit 1))) *)
+parse_string "f (-1)";;
+
+(* let 式との組み合わせ: Ok (Let ("inc", Fun ("x", Plus (Var "x", IntLit 1)), App (Var "inc", IntLit 3))) *)
+parse_string "let inc = fun x -&gt; x + 1 in inc 3";;
+
+(* 構文エラーの確認: 括弧内の閉じ括弧不足がそのまま報告される *)
+(* Error "Parse error: expected ) but got EOF" *)
+parse_string "f (1 + 2";;
+
+(* 構文エラーの確認: Error "Parse error: expected identifier but got fun" *)
+parse_string "fun fun -&gt; 1";;
+
+(* 構文エラーの確認: Error "Parse error: expected identifier but got -&gt;" *)
+parse_string "fun -&gt; 1";;
+
+(* 構文エラーの確認: Error "Parse error: expected -&gt; but got =" *)
+parse_string "fun x = x";;
+
+(* 構文エラーの確認: 括弧なしの fun 式は演算子の右辺や関数適用の引数に置けない *)
+(* Error "Parse error: expected EOF but got fun" *)
+parse_string "1 + fun x -&gt; x";;
+
+(* Error "Parse error: expected EOF but got fun" *)
+parse_string "f fun x -&gt; x";;
+</pre>
+
+<h5>演習問題 5-1：2文字の比較演算子 <code>&lt;=</code>・<code>&gt;=</code>・<code>&lt;&gt;</code> を追加する</h5>
+
+<p>
+<code>5-1-2</code> で実装した <code>-&gt;</code> の2文字判定を応用し、比較演算子 <code>&lt;=</code>（以下）、<code>&gt;=</code>（以上）、<code>&lt;&gt;</code>（等しくない）を字句解析器と構文解析器に追加せよ。
+</p>
+
+<ul>
+<li><code>token</code> 型と <code>string_of_token</code> に <code>LE</code>（<code>"&lt;="</code>）・<code>GE</code>（<code>"&gt;="</code>）・<code>NEQ</code>（<code>"&lt;&gt;"</code>）を追加する。</li>
+<li><code>lex</code> の <code>token_of_char</code> を呼ぶ <code>else</code> 分岐の直前に、<code>pos + 1 &lt; len</code> を確認したうえで <code>&lt;=</code>・<code>&lt;&gt;</code>・<code>&gt;=</code> を読む分岐を追加する。演習問題 2-1 の <code>&lt;</code> と <code>&gt;</code> が未実装の場合は、同時に追加してもよい。</li>
+<li><code>exp</code> 型に <code>Le of exp * exp</code>・<code>Ge of exp * exp</code>・<code>Neq of exp * exp</code> を追加し、<code>comp_expr</code> に <code>=</code> と同じ優先度・左結合で組み込む。</li>
+</ul>
+
+<pre>
+(* Ok (Le (IntLit 1, IntLit 2)) *)
+parse_string "1 &lt;= 2";;
+
+(* Ok (Ge (IntLit 2, IntLit 2)) *)
+parse_string "2 &gt;= 2";;
+
+(* Ok (Neq (IntLit 1, IntLit 2)) *)
+parse_string "1 &lt;&gt; 2";;
+
+(* Ok (Le (Var "x", Var "y")) *)
+parse_string "x&lt;=y";;
+</pre>
+
+<h5>演習問題 5-2：複数引数の無名関数 <code>fun x y -&gt; e</code> を追加する</h5>
+
+<p>
+<code>fun x y -&gt; x + y</code> のように複数の仮引数を並べて書けるように <code>fun_expr</code> を拡張せよ。<code>exp</code> 型は変更せず、<code>fun x -&gt; fun y -&gt; x + y</code> と同じ入れ子の <code>Fun</code> へ変換すること。
+</p>
+
+<p>
+<b>次の2つの再帰関数を用意すると実装しやすい。あるいは、<code>List.fold_right</code> を使用する。</b>
+</p>
+
+<ul>
+<li><code>params_p : string list parser</code>：先頭が <code>IDENT x</code> である間だけ識別子を連続して読み取り、文字列リストとして返す。識別子が1つも続かなければ <code>return []</code> を返す。</li>
+<li><code>wrap_funs : string list -&gt; exp -&gt; exp</code>：仮引数リスト <code>[x1; x2; ...]</code> と本体 <code>body</code> を受け取り、<code>Fun (x1, Fun (x2, ... body))</code> の形で右から入れ子にする。関数適用 <code>app_expr</code> のように左からアキュムレータで包むと引数の順番が逆になるため注意する。</li>
+</ul>
+
+<p>
+0引数の <code>fun -&gt; 1</code> は引き続き構文エラーとする必要がある。そのため、<code>fun_expr</code> の中で最初の1つ目の仮引数は既存の <code>ident_p</code> で必ず読み取り、2つ目以降の0個以上の仮引数を <code>params_p</code> で読み取るとよい。ここで作る <code>params_p</code> と <code>wrap_funs</code> は、第6章の演習問題でもそのまま再利用できる。
+</p>
+
+<pre>
+(* Ok (Fun ("x", Fun ("y", Plus (Var "x", Var "y")))) *)
+parse_string "fun x y -&gt; x + y";;
+
+(* Ok (Fun ("x", Fun ("y", Fun ("z", Plus (Var "x", Times (Var "y", Var "z")))))) *)
+parse_string "fun x y z -&gt; x + y * z";;
+
+(* Ok (App (App (Fun ("x", Fun ("y", Minus (Var "x", Var "y"))), IntLit 5), IntLit 2)) *)
+parse_string "(fun x y -&gt; x - y) 5 2";;
+
+(* 0引数は引き続きエラーになる *)
+(* Error "Parse error: expected identifier but got -&gt;" *)
+parse_string "fun -&gt; 1";;
+</pre>
+
+<h5>演習問題 5-3（任意）：<code>string_of_exp</code> を拡張する</h5>
+
+<p>
+これまでの任意の演習問題で <code>string_of_exp</code> を実装した場合は、本章で追加した <code>Fun</code> と <code>App</code> の分岐を追加し、<code>Fun (x, e)</code> が <code>"(fun x -&gt; e)"</code>、<code>App (e1, e2)</code> が <code>"(e1 e2)"</code> の形式の文字列へ変換されるようにせよ。
+</p>
+
+
+<h3>6. 名前付き関数定義と再帰関数の追加</h3>
+
+<p>
+第5章までの実装で、無名関数 <code>fun x -&gt; e</code> と関数適用 <code>e1 e2</code> を解析できるようになった。本章では、名前付き関数定義 <code>let f x = e1 in e2</code> と再帰関数定義 <code>let rec f x = e1 in e2</code> を字句解析器と構文解析器に追加する。
+</p>
+
+<p>
+本章で扱う仕組みは次の2つである。
+</p>
+
+<ul>
+<li><b>名前付き関数定義の脱糖：</b><code>let f x = e1 in e2</code> を、既存の <code>Let</code> と <code>Fun</code> を組み合わせた <code>Let (f, Fun (x, e1), e2)</code> へ変換する。</li>
+<li><b><code>let</code> から始まる3構文の左くくり出し：</b><code>let x = e1 in e2</code>、<code>let f x = e1 in e2</code>、<code>let rec f x = e1 in e2</code> はいずれも <code>LET</code> から始まる。先頭から順にトークンを確認して分岐することで、構文エラーが起きたときに巻き戻してエラーメッセージが上書きされるのを防ぐ。</li>
+</ul>
+
+<p>
+作業は次の2つの節に分けて進める。
+</p>
+
+<ul>
+<li><b>6-1. 字句解析器 <code>lex</code> の拡張：</b><code>token</code> 型と <code>string_of_token</code> に <code>REC</code> を追加し、<code>token_of_word</code> に <code>"rec"</code> を登録する。</li>
+<li><b>6-2. 構文解析器 <code>parse</code> の拡張：</b><code>exp</code> 型に <code>LetRec</code> を追加し、<code>let_expr</code> を名前付き関数定義へ拡張する。続けて <code>let_rec_expr</code> を追加し、<code>expr</code> の先頭トークン分岐に組み込む。</li>
+</ul>
+
+<h4>6-1. 字句解析器 <code>lex</code> の拡張</h4>
+
+<p>
+再帰関数定義 <code>let rec f x = e1 in e2</code> をトークン化するために、キーワード <code>rec</code> を表す <code>REC</code> トークンを追加する。
+</p>
+
+<h5>6-1-1. <code>token</code> 型と表示関数の拡張</h5>
+
+<p>
+既存の <code>token</code> 型定義と <code>string_of_token</code> に <code>REC</code> を追加する。次のコードには、これまでの演習問題で追加した構成子もあわせて示している。
+</p>
+
+<pre>
+(* トークンの型を定義する *)
+type token =
+  | INT of int
+  | IDENT of string
+  | PLUS
+  | MINUS
+  | TIMES
+  | DIV
+  | MOD               (* 演習問題 2-3 で追加 *)
+  | LPAREN
+  | RPAREN
+  | TRUE
+  | FALSE
+  | IF
+  | THEN
+  | ELSE
+  | LET
+  | IN
+  | REC               (* 追加: rec *)
+  | FUN
+  | ARROW
+  | EQ
+  | LT                (* 演習問題 2-1 で追加 *)
+  | GT                (* 演習問題 2-1 で追加 *)
+  | LE                (* 演習問題 5-1 で追加 *)
+  | GE                (* 演習問題 5-1 で追加 *)
+  | NEQ               (* 演習問題 5-1 で追加 *)
+  | EOF
+
+(* string_of_token : token -&gt; string *)
+let string_of_token t =
+  match t with
+  | INT n -&gt; string_of_int n
+  | IDENT x -&gt; x
+  | PLUS -&gt; "+"
+  | MINUS -&gt; "-"
+  | TIMES -&gt; "*"
+  | DIV -&gt; "/"
+  | MOD -&gt; "mod"      (* 演習問題 2-3 で追加 *)
+  | LPAREN -&gt; "("
+  | RPAREN -&gt; ")"
+  | TRUE -&gt; "true"
+  | FALSE -&gt; "false"
+  | IF -&gt; "if"
+  | THEN -&gt; "then"
+  | ELSE -&gt; "else"
+  | LET -&gt; "let"
+  | IN -&gt; "in"
+  | REC -&gt; "rec"      (* 追加 *)
+  | FUN -&gt; "fun"
+  | ARROW -&gt; "-&gt;"
+  | EQ -&gt; "="
+  | LT -&gt; "&lt;"         (* 演習問題 2-1 で追加 *)
+  | GT -&gt; "&gt;"         (* 演習問題 2-1 で追加 *)
+  | LE -&gt; "&lt;="        (* 演習問題 5-1 で追加 *)
+  | GE -&gt; "&gt;="        (* 演習問題 5-1 で追加 *)
+  | NEQ -&gt; "&lt;&gt;"       (* 演習問題 5-1 で追加 *)
+  | EOF -&gt; "EOF"
+</pre>
+
+<h5>6-1-2. キーワード <code>rec</code> の読み取り</h5>
+
+<p>
+既存の <code>token_of_word</code> に <code>"rec" -&gt; REC</code> の分岐を追加する。
+</p>
+
+<pre>
+(* 単語を対応する予約語トークンまたは識別子トークンに変換する *)
+(* token_of_word : string -&gt; token *)
+let token_of_word w =
+  match w with
+  | "true" -&gt; TRUE
+  | "false" -&gt; FALSE
+  | "mod" -&gt; MOD        (* 演習問題 2-3 で追加 *)
+  | "if" -&gt; IF
+  | "then" -&gt; THEN
+  | "else" -&gt; ELSE
+  | "let" -&gt; LET
+  | "in" -&gt; IN
+  | "rec" -&gt; REC        (* 追加 *)
+  | "fun" -&gt; FUN
+  | _ -&gt; IDENT w
+</pre>
+
+<p>
+この変更により、<code>"rec"</code> は予約語トークン <code>REC</code> になり、変数名としては使えなくなる。一方、<code>"rec1"</code> や <code>"recursive"</code> のように後ろに英数字が続く単語は、これまで通り識別子トークンになる。次の式を実行して確認する。
+</p>
+
+<pre>
+(* Ok [LET; REC; IDENT "f"; IDENT "x"; EQ; IDENT "x"; IN; IDENT "f"; INT 5; EOF] *)
+lex "let rec f x = x in f 5";;
+
+(* Ok [IDENT "rec1"; EOF] *)
+lex "rec1";;
+
+(* 予約語 rec は IDENT にならず REC トークンとして出力される *)
+(* Ok [LET; REC; REC; IDENT "x"; EQ; IDENT "x"; IN; IDENT "x"; EOF] *)
+lex "let rec rec x = x in x";;
+</pre>
+
+<h4>6-2. 構文解析器 <code>parse</code> の拡張</h4>
+
+<p>
+本節では、<code>exp</code> 型に再帰関数定義を表す構成子 <code>LetRec</code> を追加し、名前付き関数定義と再帰関数定義を構文解析器へ組み込む。
+</p>
+
+<h5>6-2-1. 抽象構文木 <code>exp</code> の拡張と優先順位</h5>
+
+<p>
+既存の <code>exp</code> 型定義の末尾に、再帰関数定義 <code>let rec f x = e1 in e2</code> を表す <code>LetRec of string * string * exp * exp</code> を追加する。
+</p>
+
+<pre>
+type exp =
+  | IntLit of int
+  | BoolLit of bool
+  | Plus of exp * exp
+  | Minus of exp * exp
+  | Times of exp * exp
+  | Div of exp * exp
+  | Mod of exp * exp                      (* 演習問題 2-3 で追加 *)
+  | Eq of exp * exp
+  | Lt of exp * exp                       (* 演習問題 2-1 で追加 *)
+  | Gt of exp * exp                       (* 演習問題 2-1 で追加 *)
+  | Le of exp * exp                       (* 演習問題 5-1 で追加 *)
+  | Ge of exp * exp                       (* 演習問題 5-1 で追加 *)
+  | Neq of exp * exp                      (* 演習問題 5-1 で追加 *)
+  | If of exp * exp * exp
+  | Var of string
+  | Let of string * exp * exp
+  | Fun of string * exp
+  | App of exp * exp
+  | LetRec of string * string * exp * exp (* 追加: let rec f x = e1 in e2 *)
+</pre>
+
+<p>
+<code>LetRec (f, x, e1, e2)</code> の4要素は、関数名 <code>f : string</code>、仮引数名 <code>x : string</code>、関数本体の式 <code>e1 : exp</code>、その再帰関数が有効な範囲の本体式 <code>e2 : exp</code> を表す。この4要素により、後の評価段階で再帰関数値（関数クロージャ）を構築するための情報がすべて抽象構文木に保持される。
+</p>
+
+<p>
+一方、通常の名前付き関数定義 <code>let f x = e1 in e2</code> は、既存の <code>Let</code> と <code>Fun</code> の組み合わせ <code>Let (f, Fun (x, e1), e2)</code> で表現する。
+</p>
+
+<p>
+本章までで実装するパーサの優先順位は、次の通りである。同じ行にある構文は同じ優先度であり、上から下（<code>↓</code>）へ進むほど優先度が高く、先に構文木へまとまる。
+</p>
+
+<pre>
+[優先度: 低]
+expr             : let ...   let rec ...   if ...   fun x -&gt; e
+        ↓
+comp_expr        : =   &lt;   &gt;   &lt;=   &gt;=   &lt;&gt;    (左結合)
+        ↓
+plus_minus_expr  : +   -                       (左結合)
+        ↓
+times_div_expr   : *   /   mod                 (左結合)
+        ↓
+unary_expr       : -e                          (右結合)
+        ↓
+app_expr         : f x                         (左結合)
+        ↓
+primary_expr     : 整数  true/false  変数  (e)  ↑ expr に戻る
+[優先度: 高]
+</pre>
+
+<h5>6-2-2. 名前付き関数定義 <code>let f x = e1 in e2</code> の解析</h5>
+
+<p>
+名前付き関数定義 <code>let f x = e1 in e2</code> は、<code>let</code> 式と無名関数を組み合わせた次の式と同じ意味を持つ。構文解析の段階で <code>Let</code> と <code>Fun</code> の組み合わせへ書き換える（脱糖する）。
+</p>
+
+<pre>
+let f x = e1 in e2
+  ↓ 脱糖
+let f = fun x -&gt; e1 in e2
+  ↓ 構文木
+Let ("f", Fun ("x", e1), e2)
+</pre>
+
+<p>
+通常の <code>let x = e1 in e2</code> と名前付き関数定義 <code>let f x = e1 in e2</code> は、どちらも先頭に <code>LET</code> と識別子1個を持つ。そこで <code>let_expr</code> では、まず <code>expect LET</code> と <code>ident_p</code> で共通の接頭辞（<code>let</code> と変数名または関数名 <code>name</code>）を読み取り、その直後のトークンで次のように分岐する（左くくり出し）。
+</p>
+
+<ul>
+<li>先頭が <code>IDENT _</code> のとき：名前付き関数定義とみなし、仮引数 <code>x</code>、<code>=</code>、本体 <code>e1</code>、<code>in</code>、本体 <code>e2</code> を順に読み取って <code>Let (name, Fun (x, e1), e2)</code> を返す。</li>
+<li>それ以外のとき：通常の <code>let</code> 式とみなし、<code>=</code>、式 <code>e1</code>、<code>in</code>、式 <code>e2</code> を順に読み取って <code>Let (name, e1, e2)</code> を返す。</li>
+</ul>
+
+<p>
+この分岐により、<code>let f x y = x + y in f 1 2</code> のように2つ目の仮引数で失敗した場合も、<code>expect EQ</code> が返す <code>"Parse error: expected = but got y"</code> がそのまま報告される。また、<code>let f fun = 1 in f</code> のように予約語が来た場合も、<code>_</code> 分岐の <code>expect EQ</code> が <code>"Parse error: expected = but got fun"</code> を返す。
+</p>
+
+<p>
+既存の <code>and let_expr</code> を次の定義に置き換える。
+</p>
+
+<pre>
+(* 通常の let 式 (let x = e1 in e2) と名前付き関数定義 (let f x = e1 in e2) を解析する *)
+(* let_expr : exp parser *)
+and let_expr tokens =
+  let after_name name rest =
+    match rest with
+    | IDENT _ :: _ -&gt;
+        (let* x = ident_p in
+         let* _ = expect EQ in
+         let* e1 = expr in
+         let* _ = expect IN in
+         let* e2 = expr in
+         return (Let (name, Fun (x, e1), e2)))
+          rest
+    | _ -&gt;
+        (let* _ = expect EQ in
+         let* e1 = expr in
+         let* _ = expect IN in
+         let* e2 = expr in
+         return (Let (name, e1, e2)))
+          rest
+  in
+  (let* _ = expect LET in
+   let* name = ident_p in
+   after_name name)
+    tokens
+</pre>
+
+<h5>6-2-3. 再帰関数定義 <code>let rec f x = e1 in e2</code> の解析</h5>
+
+<p>
+通常の <code>let</code> 式では、右辺の <code>e1</code> の中から定義中の名前自身を参照できない。そのため、再帰関数定義 <code>let rec f x = e1 in e2</code> は <code>LetRec</code> 構文木として解析する。<code>let_rec_expr</code> は次の順序でトークン列を読み進める。
+</p>
+
+<ol>
+<li><code>expect LET</code> で <code>LET</code> を消費する。</li>
+<li><code>expect REC</code> で <code>REC</code> を消費する。</li>
+<li><code>ident_p</code> で関数名 <code>f</code> を読み取る。</li>
+<li><code>ident_p</code> で仮引数名 <code>x</code> を読み取る。</li>
+<li><code>expect EQ</code> で <code>EQ</code> を消費する。</li>
+<li><code>expr</code> で関数本体の式 <code>e1</code> を解析する。</li>
+<li><code>expect IN</code> で <code>IN</code> を消費する。</li>
+<li><code>expr</code> で本体式 <code>e2</code> を解析する。</li>
+<li><code>return (LetRec (f, x, e1, e2))</code> を返す。</li>
+</ol>
+
+<p>
+<code>e1</code> と <code>e2</code> の両方でトップレベルの <code>expr</code> を呼び出すため、再帰関数の本体に <code>if</code> 式や <code>let</code> 式を記述でき、<code>in</code> の後ろに別の <code>let</code> 式や <code>let rec</code> 式を続けることもできる。既存の <code>and let_expr</code> の直後（<code>and fun_expr</code> の直前）に <code>and let_rec_expr</code> を追加する。
+</p>
+
+<pre>
+(* 再帰関数定義 (let rec f x = e1 in e2) を解析する *)
+(* let_rec_expr : exp parser *)
+and let_rec_expr tokens =
+  (let* _ = expect LET in
+   let* _ = expect REC in
+   let* f = ident_p in
+   let* x = ident_p in
+   let* _ = expect EQ in
+   let* e1 = expr in
+   let* _ = expect IN in
+   let* e2 = expr in
+   return (LetRec (f, x, e1, e2)))
+    tokens
+</pre>
+
+<h5>6-2-4. <code>expr</code> への統合</h5>
+
+<p>
+既存の <code>and expr</code> の先頭に、<code>LET :: REC :: _</code> の分岐を追加する。<code>[LET; REC; ...]</code> は <code>LET :: _</code> にも合致するため、より具体的なパターンである <code>LET :: REC :: _</code> を <code>LET :: _</code> より上に配置する。
+</p>
+
+<pre>
+(* 式全体 (let rec 式・let 式・if 式・fun 式・比較式) を解析する *)
+(* expr : exp parser *)
+and expr tokens =
+  match tokens with
+  | LET :: REC :: _ -&gt; let_rec_expr tokens
+  | LET :: _ -&gt; let_expr tokens
+  | IF :: _ -&gt; if_expr tokens
+  | FUN :: _ -&gt; fun_expr tokens
+  | _ -&gt; comp_expr tokens
+</pre>
+
+<p>
+<code>expr</code> の分岐を更新したことで、<code>let_expr</code>・<code>let_rec_expr</code>・<code>if_expr</code>・<code>fun_expr</code>・<code>paren_expr</code> の内側すべてで名前付き関数定義と再帰関数定義を記述できる。
+</p>
+
+<h5>6-2-5. 動作確認</h5>
+
+<p>
+次の式を実行し、名前付き関数定義の脱糖、再帰関数定義、入れ子構造、括弧内の再帰関数、および構文エラー時のメッセージを確認する。
+</p>
+
+<pre>
+(* 名前付き関数定義の脱糖: Ok (Let ("add", Fun ("x", Plus (Var "x", IntLit 1)), App (Var "add", IntLit 3))) *)
+parse_string "let add x = x + 1 in add 3";;
+
+(* 無名関数で書いた場合と同一の構文木になる *)
+(* Ok (Let ("add", Fun ("x", Plus (Var "x", IntLit 1)), App (Var "add", IntLit 3))) *)
+parse_string "let add = fun x -&gt; x + 1 in add 3";;
+
+(* 本体に fun 式を含む名前付き関数定義 *)
+(* Ok (Let ("add", Fun ("x", Fun ("y", Plus (Var "x", Var "y"))), App (App (Var "add", IntLit 1), IntLit 2))) *)
+parse_string "let add x = fun y -&gt; x + y in add 1 2";;
+
+(* 名前付き関数定義の入れ子 *)
+(* Ok (Let ("f", Fun ("x", Plus (Var "x", IntLit 1)), Let ("g", Fun ("y", Times (App (Var "f", Var "y"), IntLit 2)), App (Var "g", IntLit 3)))) *)
+parse_string "let f x = x + 1 in let g y = f y * 2 in g 3";;
+
+(* 再帰関数定義（階乗） *)
+(* Ok (LetRec ("f", "x", If (Eq (Var "x", IntLit 0), IntLit 1, Times (Var "x", App (Var "f", Minus (Var "x", IntLit 1)))), App (Var "f", IntLit 5))) *)
+parse_string "let rec f x = if x = 0 then 1 else x * f (x - 1) in f 5";;
+
+(* 関数名と仮引数名が同じ再帰関数定義 *)
+(* Ok (LetRec ("f", "f", Var "f", App (Var "f", IntLit 7))) *)
+parse_string "let rec f f = f in f 7";;
+
+(* let rec 式の本体に let 式を含む場合 *)
+(* Ok (LetRec ("fact", "x", If (Eq (Var "x", IntLit 0), IntLit 1, Times (Var "x", App (Var "fact", Minus (Var "x", IntLit 1)))), Let ("y", App (Var "fact", IntLit 5), Plus (Var "y", IntLit 1)))) *)
+parse_string "let rec fact x = if x = 0 then 1 else x * fact (x - 1) in let y = fact 5 in y + 1";;
+
+(* 括弧内の再帰関数定義 *)
+(* Ok (Plus (IntLit 1, LetRec ("f", "x", If (Eq (Var "x", IntLit 0), IntLit 1, Times (Var "x", App (Var "f", Minus (Var "x", IntLit 1)))), App (Var "f", IntLit 3)))) *)
+parse_string "1 + (let rec f x = if x = 0 then 1 else x * f (x - 1) in f 3)";;
+
+(* 構文エラーの確認: let rec の仮引数がない *)
+(* Error "Parse error: expected identifier but got =" *)
+parse_string "let rec x = 1 in x";;
+
+(* 構文エラーの確認: 予約語 rec は関数名に使えない *)
+(* Error "Parse error: expected identifier but got rec" *)
+parse_string "let rec rec x = x in x";;
+
+(* 構文エラーの確認: in が欠けている *)
+(* Error "Parse error: expected in but got EOF" *)
+parse_string "let rec f x = x";;
+
+(* Error "Parse error: expected in but got EOF" *)
+parse_string "let f x = x";;
+
+(* 構文エラーの確認: 演習問題 6-1 の実装前では2つ目の仮引数がエラーになる *)
+(* Error "Parse error: expected = but got y" *)
+parse_string "let f x y = x + y in f 1 2";;
+
+(* 構文エラーの確認: 仮引数位置に予約語が来た場合 *)
+(* Error "Parse error: expected = but got fun" *)
+parse_string "let f fun = 1 in f";;
+</pre>
+
+<p>
+テストに含まれる <code>let rec f f = f in f 7</code> のように、関数名と仮引数名が同じ名前である式も構文解析では有効な識別子として受け入れられる。この入力は、後の評価器で「関数名の束縛を行ってから仮引数名を束縛する」という順序が正しいかどうかを確認するときにもそのままテストケースとして機能する。
+</p>
+
+<h5>演習問題 6-1：複数引数の名前付き関数定義と再帰関数定義を追加する</h5>
+
+<p>
+<code>let f x y = e1 in e2</code> と <code>let rec f x y = e1 in e2</code> のように複数の仮引数を並べて定義できるように、<code>let_expr</code> と <code>let_rec_expr</code> を拡張せよ。それぞれ次の構文木へ変換する。
+</p>
+
+<ul>
+<li><code>let f x y = e1 in e2</code> → <code>Let ("f", Fun ("x", Fun ("y", e1)), e2)</code></li>
+<li><code>let rec f x y = e1 in e2</code> → <code>LetRec ("f", "x", Fun ("y", e1), e2)</code></li>
+</ul>
+
+<p>
+実装では、第5章の演習問題 5-2 で作成した <code>params_p : string list parser</code> と <code>wrap_funs : string list -&gt; exp -&gt; exp</code> を用いる。
+</p>
+
+<ul>
+<li><code>let_expr</code> では、<code>after_name</code> の <code>IDENT _ :: _</code> 分岐で <code>params_p</code> を使って仮引数リスト <code>params</code> を読み取り、<code>Let (name, wrap_funs params e1, e2)</code> を返す。</li>
+<li><code>let_rec_expr</code> では、<code>LetRec</code> の第2要素に1つ目の仮引数が必要であるため、最初に <code>ident_p</code> で <code>x</code> を読み取る。続けて <code>params_p</code> で2つ目以降の仮引数リスト <code>rest_params</code> を読み取り、<code>LetRec (f, x, wrap_funs rest_params e1, e2)</code> を返す。</li>
+</ul>
+
+<pre>
+(* Ok (Let ("add", Fun ("x", Fun ("y", Plus (Var "x", Var "y"))), App (App (Var "add", IntLit 1), IntLit 2))) *)
+parse_string "let add x y = x + y in add 1 2";;
+
+(* Ok (LetRec ("pow", "x", Fun ("n", If (Eq (Var "n", IntLit 0), IntLit 1, Times (Var "x", App (App (Var "pow", Var "x"), Minus (Var "n", IntLit 1))))), App (App (Var "pow", IntLit 2), IntLit 3))) *)
+parse_string "let rec pow x n = if n = 0 then 1 else x * pow x (n - 1) in pow 2 3";;
+
+(* 演習問題 2-3 完了時 *)
+(* Ok (LetRec ("gcd", "a", Fun ("b", If (Eq (Var "b", IntLit 0), Var "a", App (App (Var "gcd", Var "b"), Mod (Var "a", Var "b")))), App (App (Var "gcd", IntLit 12), IntLit 8))) *)
+parse_string "let rec gcd a b = if b = 0 then a else gcd b (a mod b) in gcd 12 8";;
+
+(* 仮引数がない let rec は引き続きエラーになる *)
+(* Error "Parse error: expected identifier but got =" *)
+parse_string "let rec x = 1 in x";;
+</pre>
+
+<h5>演習問題 6-2（任意）：<code>string_of_exp</code> を拡張する</h5>
+
+<p>
+これまでの任意の演習問題で <code>string_of_exp</code> を実装した場合は、本章で追加した <code>LetRec</code> の分岐を追加し、<code>LetRec (f, x, e1, e2)</code> が <code>"(let rec f x = e1 in e2)"</code> の形式の文字列へ変換されるようにせよ。
+</p>
+
+
+
 
 
 
