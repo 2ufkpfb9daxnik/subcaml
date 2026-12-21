@@ -552,25 +552,28 @@ and primary_expr tokens =
 </p>
 
 <p>
-<code>unary_expr</code> は選択演算子 <code>&lt;|&gt;</code> を使って2つの候補を試す。まず先頭にマイナス記号 <code>MINUS</code> があるかを <code>expect MINUS</code> で調べ、見つかった場合は後続の式 <code>e</code> を再び <code>unary_expr</code> で読み取る。自分自身を再帰的に呼び出すことで、<code>-5</code> や <code>-(1 + 2)</code> だけでなく <code>--5</code> のようにマイナスが連続する式もそのまま解析できる。読み取った式 <code>e</code> は、<code>1-2-1</code> で決めた方針に従い、<code>0 - e</code> を表す構文木 <code>Minus (IntLit 0, e)</code> に変換して <code>return</code> で返す。先頭に <code>MINUS</code> がなければ <code>expect MINUS</code> が失敗するため、<code>&lt;|&gt;</code> によって右側の <code>primary_expr</code> へ切り替わり、通常の整数または括弧で囲まれた式を解析する。
+<code>unary_expr</code> は <code>match tokens with</code> で先頭トークンを調べ、単項マイナスとそれ以外の式を分岐する。先頭が <code>MINUS</code> であれば、そのトークンをパターンマッチで取り除き、残りのトークン列 <code>rest</code> に対して <code>unary_expr</code> を再帰的に適用して後続の式 <code>e</code> を読み取る。自分自身を再帰的に呼び出すことで、<code>-5</code> や <code>-(1 + 2)</code> だけでなく、<code>--5</code> のようにマイナスが連続する式もそのまま解析できる。読み取った式 <code>e</code> は、<code>1-2-1</code> で決めた方針に従い、<code>0 - e</code> を表す構文木 <code>Minus (IntLit 0, e)</code> に変換して <code>return</code> で返す。先頭が <code>MINUS</code> でなければ、<code>_</code> 分岐で <code>primary_expr tokens</code> を呼び出し、通常の整数または括弧で囲まれた式として解析する。
 </p>
 
 <p>
-前節の <code>paren_expr</code> と <code>primary_expr</code> から続く相互再帰の定義の一部であり、かつ内部で <code>let*</code> と <code>&lt;|&gt;</code> を使って自分自身を呼び出しているため、ここでも <code>and</code> でつなぎ、定義時に右辺の関数呼び出しが実行されないよう <code>tokens</code> を受け取って末尾で適用する。
+この分岐に選択演算子 <code>&lt;|&gt;</code> と <code>expect MINUS</code> ではなく <code>match tokens with</code> を使うのは、エラーメッセージの上書きを防ぐためである。<code>&lt;|&gt;</code> を使うと、<code>"-"</code>（式が足りない）や <code>"-(1 + 2"</code>（閉じ括弧 <code>)</code> が足りない）のように <code>MINUS</code> の後ろで構文エラーが起きたとき、<code>&lt;|&gt;</code> が左側の失敗を捨てて右側の <code>primary_expr</code> を先頭の <code>MINUS</code> からやり直してしまう。その結果、本来のエラー内容が「先頭の <code>MINUS</code> が予期せぬトークンである」というエラーに置き換わる。先頭の <code>MINUS</code> を見た時点で単項マイナスの分岐に確定させておけば、<code>MINUS</code> の後ろで起きたエラーをそのまま返せる。
+</p>
+
+<p>
+この関数は前節の <code>paren_expr</code> と <code>primary_expr</code> から続く相互再帰の一部であるため、ここでも <code>and</code> でつなぐ。引数 <code>tokens</code> を明示的に受け取ることで、先頭トークンのパターンマッチを行えるとともに、定義時に <code>unary_expr</code> 自身が即座に評価されることを防いでいる。
 </p>
 
 <pre>
-(* 単項マイナス（-e）または整数・括弧式を解析する *)
+(* 単項マイナス (-e) または整数・括弧式を解析する *)
 (* unary_expr : exp parser *)
 and unary_expr tokens =
-  ((let* _ = expect MINUS in
-    (* マイナス記号に続く式を読み取り、0 - e の形の抽象構文木を作る *)
-    let* e = unary_expr in
-    return (Minus (IntLit 0, e)))
-   &lt;|&gt;
-   (* 先頭にマイナス記号がなければ、通常の整数または括弧式として解析する *)
-   primary_expr)
-    tokens
+  match tokens with
+  | MINUS :: rest -&gt;
+      (* マイナス記号に続く式を読み取り、0 - e の形の抽象構文木を作る *)
+      (let* e = unary_expr in
+       return (Minus (IntLit 0, e)))
+        rest
+  | _ -&gt; primary_expr tokens
 </pre>
 
 <h4>1-2-7. 四則演算を優先順位ごとに解析する</h4>
@@ -2522,12 +2525,11 @@ and app_expr tokens =
 (* unary_expr : exp parser *)
 and unary_expr tokens =
   match tokens with
-  | MINUS :: _ -&gt;
-      (let* _ = expect MINUS in
-       let* e = unary_expr in
+  | MINUS :: rest ->
+      (let* e = unary_expr in
        return (Minus (IntLit 0, e)))
-        tokens
-  | _ -&gt; app_expr tokens
+        rest
+  | _ -> app_expr tokens
 </pre>
 
 <h5>5-2-3. 無名関数 <code>fun_expr</code> と <code>expr</code> の更新</h5>
@@ -2674,7 +2676,7 @@ parse_string "x&lt;=y";;
 </p>
 
 <p>
-<b>次の2つの再帰関数を用意すると実装しやすい。あるいは、<code>List.fold_right</code> を使用する。</b>
+<b>ヒント: 次の2つの再帰関数を用意すると実装しやすい。あるいは、<code>List.fold_right</code> を使用する。</b>
 </p>
 
 <ul>
@@ -2700,6 +2702,83 @@ parse_string "(fun x y -&gt; x - y) 5 2";;
 (* Error "Parse error: expected identifier but got -&gt;" *)
 parse_string "fun -&gt; 1";;
 </pre>
+
+<details>
+<summary>解答例を見る</summary>
+
+<p>
+まず、相互再帰の <code>let rec expr ... and ...</code> の外側（既存の <code>ident_p</code> の直後）に、<code>params_p</code> と <code>wrap_funs</code> を定義する。
+</p>
+
+<pre>
+(* 先頭が IDENT である間だけ識別子を連続して読み取る *)
+(* params_p : string list parser *)
+let rec params_p tokens =
+  match tokens with
+  | IDENT x :: rest -&gt;
+      (let* xs = params_p in
+       return (x :: xs))
+        rest
+  | _ -&gt; return [] tokens
+
+(* 仮引数リストと本体を右から Fun で入れ子にする *)
+(* wrap_funs : string list -&gt; exp -&gt; exp *)
+let rec wrap_funs params body =
+  match params with
+  | [] -&gt; body
+  | x :: xs -&gt; Fun (x, wrap_funs xs body)
+</pre>
+
+<p>
+<code>wrap_funs</code> は、標準ライブラリの <code>List.fold_right</code> を使うと次の1行でも書ける。
+</p>
+
+<pre>
+(* wrap_funs : string list -&gt; exp -&gt; exp *)
+let wrap_funs params body =
+  List.fold_right (fun x acc -&gt; Fun (x, acc)) params body
+</pre>
+
+<p>
+再帰版は基底ケース <code>[] -&gt; body</code> と再帰ステップ <code>Fun (x, wrap_funs xs body)</code> が明示されるため、外側の <code>x</code> が先頭に残る理由をそのまま追いやすい。<code>List.fold_right</code> 版は短く書ける一方で、<code>List.fold_left</code> のように左から畳み込むと <code>Fun ("y", Fun ("x", body))</code> と引数の順番が逆になるため注意が必要である。
+</p>
+
+<p>
+次に、既存の <code>fun_expr</code> の定義を次のコードに置き換える。
+</p>
+
+<pre>
+(* fun x1 x2 ... -&gt; e を解析する *)
+(* fun_expr : exp parser *)
+and fun_expr tokens =
+  match tokens with
+  | FUN :: rest -&gt;
+      (let* x = ident_p in
+       let* xs = params_p in
+       let* _ = expect ARROW in
+       let* body = expr in
+       return (wrap_funs (x :: xs) body))
+        rest
+  | _ -&gt; comp_expr tokens
+</pre>
+
+<p>
+<code>fun x y -&gt; x + y</code> を渡したときの処理の流れは次のとおりである。
+</p>
+
+<ol>
+<li><code>fun_expr</code> が先頭の <code>FUN</code> を消費し、残りのトークン列 <code>[IDENT "x"; IDENT "y"; ARROW; IDENT "x"; PLUS; IDENT "y"; EOF]</code> に対して処理を始める。</li>
+<li><code>ident_p</code> が1つ目の仮引数 <code>IDENT "x"</code> を読み取り、<code>x = "x"</code> を返す。先頭が <code>IDENT</code> でない場合（例：<code>fun -&gt; 1</code>）はここでエラーになる。</li>
+<li><code>params_p</code> が <code>IDENT "y"</code> を読み取り、次のトークンが <code>ARROW</code> であるため再帰を止めて <code>xs = ["y"]</code> を返す。仮引数が1つだけの場合（例：<code>fun x -&gt; x + 1</code>）は最初から <code>ARROW</code> が来るため <code>xs = []</code> を返す。</li>
+<li><code>expect ARROW</code> で <code>-&gt;</code> を消費し、<code>expr</code> で本体 <code>x + y</code> を読み取って <code>Plus (Var "x", Var "y")</code> を得る。本体を <code>fun_expr</code> ではなく <code>expr</code> で読むため、<code>fun x y -&gt; let z = 1 in x + y + z</code> や <code>fun x y -&gt; if ...</code> のように任意の式を本体に書ける。</li>
+<li><code>wrap_funs ("x" :: ["y"]) (Plus (Var "x", Var "y"))</code> が、まず <code>wrap_funs ["y"] body</code> で <code>Fun ("y", body)</code> を作り、それを外側から <code>Fun ("x", ...)</code> で包んで <code>Fun ("x", Fun ("y", Plus (Var "x", Var "y")))</code> を返す。</li>
+</ol>
+
+<p>
+仮引数リストの途中に識別子以外のトークンが混ざった場合（例：<code>fun x 1 -&gt; x</code>）は、<code>params_p</code> が <code>1</code> の直前で止まって <code>xs = []</code> を返し、直後の <code>expect ARROW</code> が <code>1</code> を受け取って構文エラーになる。なお、<code>fun_expr</code> で <code>match tokens with</code> を使っているのは、<code>FUN</code> の後ろで起きたこれらのエラーが <code>comp_expr</code> 側のエラーで上書きされるのを防ぐためである。
+</p>
+
+</details>
 
 <h5>演習問題 5-3（任意）：<code>string_of_exp</code> を拡張する</h5>
 

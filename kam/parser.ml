@@ -72,6 +72,9 @@ type token =
   | IN
   | FUN
   | ARROW
+  | LE
+  | GE
+  | NEQ
   | EOF           (* 入力の終端 *)
 
 (* string_of_token : token -> string *)
@@ -97,6 +100,9 @@ let string_of_token t =
   | IN      -> "in"
   | FUN     -> "fun"
   | ARROW   -> "->"
+  | LE      -> "<="
+  | GE      -> ">="
+  | NEQ     -> "<>"
   | EOF     -> "EOF"
 
 
@@ -140,6 +146,9 @@ let token_of_symbol sym =
   | "<"  -> Some LT
   | ">"  -> Some GT
   | "->" -> Some ARROW
+  | "<=" -> Some LE
+  | ">=" -> Some GE
+  | "<>" -> Some NEQ
   | _    -> None
 
 (* 単語を対応するトークンに変換する *)
@@ -207,6 +216,11 @@ type exp =
   | If of exp * exp * exp
   | Var of string
   | Let of string * exp * exp
+  | Fun of string * exp
+  | Le of exp * exp
+  | Ge of exp * exp
+  | Neq of exp * exp
+  | App of exp * exp
 
 (* トークン列を受け取り、(解析結果 * 残りのトークン列)か、エラーメッセージを返す型 *)
 type 'a parser = token list -> ('a * token list, string) result
@@ -268,6 +282,23 @@ let ident_p tokens =
                           ^ string_of_token tok)
   | [] -> Error "Parse error: expected identifier but got empty input" (* トークン列が空になっている場合 *)
 
+(* 先頭がIDENT である間だけ識別子を連続して読み取る *)
+(* params_p : string list parser *)
+let rec params_p tokens =
+  match tokens with
+  | IDENT x :: rest ->
+    (let* xs = params_p in
+     return (x :: xs))
+      rest
+  | _ -> return [] tokens
+
+(* 仮引数リストと本体を右から Fun で入れ子にする *)
+(* wrap_funs : string list -> exp -> exp *)
+let rec wrap_funs params body =
+  match params with
+  | [] -> body
+  | x :: xs -> Fun (x, wrap_funs xs body)
+
 (* 整数トークンを読み取り、整数リテラルの抽象構文木 IntLit n を返す *)
 (* int_expr : exp parser *)
 let int_expr =
@@ -305,17 +336,30 @@ let rec paren_expr tokens =
 and primary_expr tokens =
   (int_expr <|> bool_expr <|> var_expr <|> paren_expr) tokens
 
-(* 単項マイナス (-e) または整数・括弧式を解析する *)
+(* 関数適用を左結合で解析する *)
+(* app_expr : exp parser *)
+and app_expr tokens =
+  let rec loop current tokens =
+    match tokens with
+    | INT _ :: _ | TRUE :: _ | FALSE :: _ | IDENT _ :: _ | LPAREN :: _ ->
+      (let* arg = primary_expr in
+       loop (App (current, arg)))
+        tokens
+    | _ -> return current tokens
+  in
+  (let* fn = primary_expr in
+   loop fn)
+    tokens
+
+(* 単項マイナス (-e) または関数適用を解析する *)
 (* unary_expr : exp parser *)
 and unary_expr tokens =
-  ((let* _ = expect MINUS in
-    (* マイナス記号に続く式を読み取り、0 - e の形の抽象構文木を作る*)
-    let* e = unary_expr in
-    return (Minus (IntLit 0, e)))
-   <|>
-   (* 先頭にマイナス記号がなければ、通常の整数または括弧式として解析する *)
-   primary_expr)
-    tokens
+  match tokens with
+  | MINUS :: rest ->
+    (let* e = unary_expr in
+     return (Minus (IntLit 0, e)))
+      rest
+  | _ -> app_expr tokens
     
 (* かけ算・割り算を左結合で解析する *)
 (* times_div_expr : exp parser *)
@@ -377,6 +421,18 @@ and comp_expr tokens =
       let* e2 = plus_minus_expr in
       loop (Gt (e1, e2))))
      <|>
+    ((let* _ = expect LE in
+      let* e2 = plus_minus_expr in
+      loop (Le (e1, e2))))
+    <|>
+    ((let* _ = expect GE in
+      let* e2 = plus_minus_expr in
+      loop (Ge (e1, e2))))
+    <|>
+     ((let* _ = expect NEQ in
+       let* e2 = plus_minus_expr in
+       loop (Neq (e1, e2))))
+    <|>
      (* 後ろに = に続いていなければ、これまでの構文木 e1 を確定して返す *)
      return e1)
        tokens
@@ -412,12 +468,26 @@ and let_expr tokens =
    return (Let (x, e1, e2)))
     tokens
 
+(* 無名関数を解析する *)
+(* fun_expr : exp parser *)
+and fun_expr tokens =
+  match tokens with
+  | FUN :: rest ->
+    (let* x = ident_p in
+     let* xs = params_p in
+     let* _ = expect ARROW in
+     let* body = expr in
+     return (wrap_funs (x :: xs) body))
+      rest
+  | _ -> comp_expr tokens
+
 (* 式全体 (let 式・if 式・比較式) を解析する *)
 (* expr : exp parser *)
 and expr tokens =
   match tokens with
   | LET :: _ -> let_expr tokens
   | IF :: _ -> if_expr tokens
+  | FUN :: _ -> fun_expr tokens
   | _ -> comp_expr tokens  
 
 (* 文字列を構文解析し、抽象構文木を返す *)
