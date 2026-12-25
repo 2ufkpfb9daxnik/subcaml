@@ -75,6 +75,7 @@ type token =
   | LE
   | GE
   | NEQ
+  | REC
   | EOF           (* 入力の終端 *)
 
 (* string_of_token : token -> string *)
@@ -103,6 +104,7 @@ let string_of_token t =
   | LE      -> "<="
   | GE      -> ">="
   | NEQ     -> "<>"
+  | REC     -> "rec"
   | EOF     -> "EOF"
 
 
@@ -163,6 +165,7 @@ let token_of_word w =
   | "let"   -> LET
   | "in"    -> IN
   | "fun"   -> FUN
+  | "rec"   -> REC
   | _       -> IDENT w
 
 (* 文字列全体を先頭から走査し、トークンのリストに変換する *)
@@ -221,6 +224,7 @@ type exp =
   | Ge of exp * exp
   | Neq of exp * exp
   | App of exp * exp
+  | LetRec of string * string * exp * exp
 
 (* トークン列を受け取り、(解析結果 * 残りのトークン列)か、エラーメッセージを返す型 *)
 type 'a parser = token list -> ('a * token list, string) result
@@ -459,13 +463,41 @@ and if_expr tokens =
 (* let 式 (let x = e1 in e2) を解析する *)
 (* let_expr : exp parser *)
 and let_expr tokens =
+  let after_name name rest =
+    match rest with
+    | IDENT _ :: _ ->
+      (let* x = ident_p in
+       let* _ = expect EQ in
+       let* e1 = expr in
+       let* _ = expect IN in
+       let* e2 = expr in
+       return (Let (name, Fun (x, e1), e2)))
+        rest
+    | _ ->
+      (let* _ = expect EQ in
+       let* e1 = expr in
+       let* _ = expect IN in
+       let* e2 = expr in
+       return (Let (name, e1, e2)))
+        rest
+  in
   (let* _ = expect LET in
+   let* name = ident_p in
+   after_name name)
+    tokens
+
+(* 再帰関数定義 (let rec f x = e1 in e2) を解析する *)
+(* let_rec_expr : exp parser *)
+and let_rec_expr tokens =
+  (let* _ = expect LET in
+   let* _ = expect REC in
+   let* f = ident_p in
    let* x = ident_p in
    let* _ = expect EQ in
    let* e1 = expr in
    let* _ = expect IN in
    let* e2 = expr in
-   return (Let (x, e1, e2)))
+   return (LetRec (f, x, e1, e2)))
     tokens
 
 (* 無名関数を解析する *)
@@ -485,6 +517,7 @@ and fun_expr tokens =
 (* expr : exp parser *)
 and expr tokens =
   match tokens with
+  | LET :: REC :: _ -> let_rec_expr tokens
   | LET :: _ -> let_expr tokens
   | IF :: _ -> if_expr tokens
   | FUN :: _ -> fun_expr tokens
