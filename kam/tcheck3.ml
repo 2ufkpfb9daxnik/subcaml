@@ -1,4 +1,4 @@
-type exp =
+(* type exp =
 | IntLit of int
 | BoolLit of bool
 | Plus of exp * exp
@@ -6,7 +6,7 @@ type exp =
 | Eq of exp * exp
 | Var of string
 | Fun of string * exp
-| App of exp * exp
+| App of exp * exp *)
 
 type ty = TInt | TBool | TArrow of ty * ty
 type tyenv = (string * ty) list
@@ -51,4 +51,4 @@ let rec tcheck3 te e =
         then t11
         else failwith "type error in App"
     | _ -> failwith "type error in app" end
-(*| _ -> failwith "unknown expression" *)
+| _ -> failwith "unknown expression"
