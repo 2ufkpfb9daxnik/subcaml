@@ -463,27 +463,14 @@ and if_expr tokens =
 (* let 式 (let x = e1 in e2) を解析する *)
 (* let_expr : exp parser *)
 and let_expr tokens =
-  let after_name name rest =
-    match rest with
-    | IDENT _ :: _ ->
-      (let* x = ident_p in
-       let* _ = expect EQ in
-       let* e1 = expr in
-       let* _ = expect IN in
-       let* e2 = expr in
-       return (Let (name, Fun (x, e1), e2)))
-        rest
-    | _ ->
-      (let* _ = expect EQ in
-       let* e1 = expr in
-       let* _ = expect IN in
-       let* e2 = expr in
-       return (Let (name, e1, e2)))
-        rest
-  in
   (let* _ = expect LET in
    let* name = ident_p in
-   after_name name)
+   let* params = params_p in
+   let* _ = expect EQ in
+   let* e1 = expr in
+   let* _ = expect IN in
+   let* e2 = expr in
+   return (Let (name, wrap_funs params e1, e2)))
     tokens
 
 (* 再帰関数定義 (let rec f x = e1 in e2) を解析する *)
@@ -491,13 +478,14 @@ and let_expr tokens =
 and let_rec_expr tokens =
   (let* _ = expect LET in
    let* _ = expect REC in
-   let* f = ident_p in
+   let* name = ident_p in
    let* x = ident_p in
+   let* xs = params_p in
    let* _ = expect EQ in
    let* e1 = expr in
    let* _ = expect IN in
    let* e2 = expr in
-   return (LetRec (f, x, e1, e2)))
+   return (LetRec (name, x, wrap_funs xs e1, e2)))
     tokens
 
 (* 無名関数を解析する *)

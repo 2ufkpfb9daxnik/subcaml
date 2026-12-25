@@ -93,7 +93,7 @@ Ok (Plus (IntLit 12, Times (IntLit 3, Minus (IntLit 4, IntLit 5))))
 <li>条件分岐（<code>if ... then ... else ...</code>）</li>
 <li>変数と <code>let</code> 式</li>
 <li>関数（無名関数 <code>fun</code>、関数適用、名前付き関数、再帰関数 <code>let rec</code>）</li>
-<li>組（タプル）とリスト（<code>[]</code>, <code>[...]</code>, <code>::</code>, <code>head</code>, <code>tail</code>）</li>
+<li>組（タプル）とリスト（<code>[]</code>, <code>[...]</code>, <code>::</code>）</li>
 <li>パターンと <code>match</code> 式</li>
 </ol>
 
@@ -3210,27 +3210,865 @@ parse_string "let rec gcd a b = if b = 0 then a else gcd b (a mod b) in gcd 12 8
 parse_string "let rec x = 1 in x";;
 </pre>
 
+<details>
+<summary>解答例を見る</summary>
+
+<p>
+元の <code>let_expr</code> は、<code>after_name</code> の中で先頭が <code>IDENT</code> かどうかを判定し、仮引数が1つの場合と0個の場合に分けて処理していた。しかし、<code>params_p</code> は仮引数が0個でも <code>[]</code> を返し、<code>wrap_funs [] e1</code> は <code>e1</code> をそのまま返す。したがって、<code>after_name</code> のパターンマッチなくして、既存の <code>let_expr</code> を次のコードに置き換えれば、0引数以上の <code>let</code> をすべて同じ処理で解析できる。
+</p>
+
+<pre>
+(* let x = e1 in e2 または let f x1 x2 ... = e1 in e2 を解析する *)
+(* let_expr : exp parser *)
+and let_expr tokens =
+  (let* _ = expect LET in
+   let* name = ident_p in
+   let* params = params_p in
+   let* _ = expect EQ in
+   let* e1 = expr in
+   let* _ = expect IN in
+   let* e2 = expr in
+   return (Let (name, wrap_funs params e1, e2)))
+    tokens
+</pre>
+
+<p>
+それぞれの入力でこの関数がどう動くかは、次のとおりである。
+</p>
+
+<ol>
+<li><b>仮引数がない場合（<code>let x = 1 in x</code>）：</b><code>expect LET</code> で <code>LET</code> を消費し、<code>ident_p</code> が変数名 <code>name = "x"</code> を読む。次のトークンが <code>EQ</code> であるため、<code>params_p</code> は何も消費せず <code>params = []</code> を返す。その後 <code>EQ</code>・<code>e1 = IntLit 1</code>・<code>IN</code>・<code>e2 = Var "x"</code> を読み、<code>wrap_funs [] (IntLit 1)</code> が <code>IntLit 1</code> をそのまま返すため、結果は <code>Let ("x", IntLit 1, Var "x")</code> になる。</li>
+<li><b>仮引数が複数ある場合（<code>let add x y = x + y in add 1 2</code>）：</b><code>ident_p</code> が関数名 <code>name = "add"</code> を読む。<code>params_p</code> が <code>IDENT "x"</code> と <code>IDENT "y"</code> を順に読み、次のトークンが <code>EQ</code> になったところで止まって <code>params = ["x"; "y"]</code> を返す。その後 <code>EQ</code>・<code>e1 = Plus (Var "x", Var "y")</code>・<code>IN</code>・<code>e2 = App (App (Var "add", IntLit 1), IntLit 2)</code> を読み、<code>wrap_funs ["x"; "y"] e1</code> が <code>Fun ("x", Fun ("y", Plus (Var "x", Var "y")))</code> を作る。</li>
+<li><b>仮引数に識別子以外が混ざる場合（<code>let f x 1 = x in f</code>）：</b><code>params_p</code> は <code>1</code> の手前で止まって <code>params = ["x"]</code> を返すため、直後の <code>expect EQ</code> が <code>1</code> を受け取って構文エラーになる。</li>
+</ol>
+
+<p>
+<code>let rec f x1 x2 ... = e1 in e2</code> を複数引数に対応させるには、<code>let_rec_expr</code> を以下のようにする。再帰関数では最低1つの仮引数が必要なため、1つ目の仮引数 <code>x</code> は <code>ident_p</code> で必ず読み取り、2つ目以降の0個以上の仮引数 <code>xs</code> だけを <code>params_p</code> で読み取って本体 <code>e1</code> を <code>wrap_funs xs e1</code> で包む。
+</p>
+
+<pre>
+(* let rec f x1 x2 ... = e1 in e2 を解析する *)
+(* let_rec_expr : exp parser *)
+and let_rec_expr tokens =
+  (let* _ = expect LET in
+   let* _ = expect REC in
+   let* name = ident_p in
+   let* x = ident_p in
+   let* xs = params_p in
+   let* _ = expect EQ in
+   let* e1 = expr in
+   let* _ = expect IN in
+   let* e2 = expr in
+   return (LetRec (name, x, wrap_funs xs e1, e2)))
+    tokens
+</pre>
+
+</details>
+
 <h5>演習問題 6-2（任意）：<code>string_of_exp</code> を拡張する</h5>
 
 <p>
 これまでの任意の演習問題で <code>string_of_exp</code> を実装した場合は、本章で追加した <code>LetRec</code> の分岐を追加し、<code>LetRec (f, x, e1, e2)</code> が <code>"(let rec f x = e1 in e2)"</code> の形式の文字列へ変換されるようにせよ。
 </p>
 
+<h3>7. 組とリストの追加</h3>
 
+<p>
+第6章までの実装で、整数、真偽値、四則演算、比較演算、<code>if</code> 式、変数、<code>let</code> 式、無名関数、関数適用、名前付き関数定義、再帰関数定義を解析できるようになった。本章では、組 <code>(e1, e2, ...)</code>、空リスト <code>[]</code>、リストリテラル <code>[e1; e2; ...]</code>、リスト連結演算子 <code>::</code>を追加する。
+</p>
 
+<p>
+組とリストはどちらも複数の式を並べる構文だが、区切り記号と作る抽象構文木が異なるため、別の関数に分けて扱う。本章で新しく扱う点は次の3つである。
+</p>
 
+<ul>
+<li><b>単なる括弧と組の区別（左くくり出し）：</b><code>(e)</code> と <code>(e1, e2, ...)</code> はどちらも開き括弧 <code>(</code> と最初の式 <code>e1</code> から始まる。最初の式を読み終えた直後のトークンが <code>,</code> かどうかを調べ、不要な再試行やエラーの上書きを防ぐ。</li>
+<li><b>空リストと非空リストの区別、および <code>Cons</code> への展開：</b><code>[]</code> は <code>Empty</code> に、<code>[e1; e2; e3]</code> は <code>e1 :: e2 :: e3 :: []</code> と同じ入れ子の <code>Cons</code> へ <code>List.fold_right</code> で変換する。</li>
+<li><b>右結合の中置演算子 <code>::</code>：</b><code>1 :: 2 :: []</code> を <code>1 :: (2 :: [])</code> と解釈するために、左結合のアキュムレータではなく右辺での自己再帰を用いる。</li>
+</ul>
 
+<p>
+作業は次の2つの節に分けて進める。
+</p>
 
-<!-- 構成：LexerとParserを分離し、機能単位（四則演算 → 真偽値・比較 → if → 変数・let → 関数 → 組・リスト → match）でLexerとParserを往復して実装する。
+<ul>
+<li><b>7-1. 字句解析器 <code>lex</code> の拡張：</b>区切り文字 <code>,</code>・<code>[</code>・<code>]</code>・<code>;</code>、演算子記号 <code>::</code>のトークンを追加する。</li>
+<li><b>7-2. 構文解析器 <code>parse</code> の拡張：</b><code>exp</code> 型に組とリストのコンストラクタを追加し、<code>paren_or_tuple_expr</code>・<code>list_expr</code>・<code>cons_expr</code>・<code>unary_expr</code>・<code>primary_expr</code>・<code>comp_expr</code> を更新する。</li>
+</ul>
 
-記述スタイル：第1章から let*、<|>、および result 型（('a * token list, string) result）を使用する。
+<h4>7-1. 字句解析器 <code>lex</code> の拡張</h4>
 
-演算子と優先順位：優先順位ごとにパーサ関数を並べる。比較演算子（=, <, >）は左結合の連続を許容する。単項演算子はOCamlの仕様に合わせる。
+<h5>7-1-1. <code>token</code> 型と <code>string_of_token</code> の拡張</h5>
 
-左括りだしとは、「同じ先頭トークン（接頭辞）から始まる複数の文法規則について、共通する先頭部分を1回だけ読み取り、枝分かれする地点まで進んだところで次のトークンを見て分岐する手法」で、これを採用する
+<p>
+<code>token</code> 型にコンストラクタを追加する。
+</p>
 
-2章で文字の読み込みができるようになったら、演習課題としてmod演算子の追加を行う。
--->
+<pre>
+type token =
+  | INT of int
+  | TRUE | FALSE
+  | PLUS | MINUS | TIMES | DIV
+  | MOD                     (* 演習問題 2-3 で追加 *)
+  | EQ
+  | LT | GT                 (* 演習問題 2-1 で追加 *)
+  | LE | GE | NEQ           (* 演習問題 5-1 で追加 *)
+  | LPAREN | RPAREN
+  | IF | THEN | ELSE
+  | LET | IN | REC
+  | IDENT of string
+  | FUN | ARROW
+  | COMMA                   (* 追加: , *)
+  | LBRACKET | RBRACKET     (* 追加: [ ] *)
+  | SEMI                    (* 追加: ; *)
+  | CONS                    (* 追加: :: *)
+  | EOF
+</pre>
+
+<p>
+あわせて、<code>string_of_token</code> に分岐を追加する。
+</p>
+
+<pre>
+  | COMMA -&gt; ","
+  | LBRACKET -&gt; "["
+  | RBRACKET -&gt; "]"
+  | SEMI -&gt; ";"
+  | CONS -&gt; "::"
+</pre>
+
+<h5>7-1-2. 区切り文字・演算子記号・キーワードの読み取り</h5>
+
+<p>
+第5章で区切り文字用の <code>token_of_delim</code> と演算子記号用の <code>is_symbol_char</code>・<code>read_symbol</code>・<code>token_of_symbol</code> を分離しているため、今回の追加はそれぞれの関数に分岐を書き足すだけで完結する。
+</p>
+
+<ul>
+<li><b><code>token_of_delim</code>：</b><code>,</code>・<code>[</code>・<code>]</code>・<code>;</code> は、<code>[-1;2]</code> や <code>(-1,2)</code> のように別の文字や記号と空白なしで並んでも常に1文字ずつ切り出す必要があるため、<code>token_of_delim</code> に追加する。</li>
+<li><b><code>token_of_symbol</code>：</b><code>::</code> は複数文字の演算子記号なので、<code>token_of_symbol</code> に追加する。第5章で <code>is_symbol_char</code> に <code>':'</code> を含めているため、<code>read_symbol</code> の変更は不要である（もし <code>is_symbol_char</code> が16文字のままで <code>':'</code> を含んでいない場合は、<code>is_symbol_char</code> に <code>'|' ':'</code> を追加する）。なお、<code>1::[]</code> は <code>[</code> が区切り文字なので空白なしでも分割されるが、<code>1::-1</code> は <code>':'</code> と <code>'-'</code> がともに記号文字であるため <code>"::-"</code> という未登録記号エラーになる。単項マイナスを右辺に置く場合は <code>1 :: -1</code> や <code>1 :: (-1)</code> のように空白か括弧を入れる。</li>
+</ul>
+
+<p>
+<code>token_of_delim</code>・<code>token_of_symbol</code>・<code>token_of_word</code> をそれぞれ次のように更新する。
+</p>
+
+<pre>
+(* 常に1文字で独立する区切り文字をトークンに変換する *)
+(* token_of_delim : char -&gt; token option *)
+let token_of_delim c =
+  match c with
+  | '(' -&gt; Some LPAREN
+  | ')' -&gt; Some RPAREN
+  | ',' -&gt; Some COMMA       (* 追加 *)
+  | '[' -&gt; Some LBRACKET    (* 追加 *)
+  | ']' -&gt; Some RBRACKET    (* 追加 *)
+  | ';' -&gt; Some SEMI        (* 追加 *)
+  | _ -&gt; None
+
+(* 記号文字列を対応するトークンに変換する *)
+(* token_of_symbol : string -&gt; token option *)
+let token_of_symbol sym =
+  match sym with
+  | "+" -&gt; Some PLUS
+  | "-" -&gt; Some MINUS
+  | "*" -&gt; Some TIMES
+  | "/" -&gt; Some DIV
+  | "=" -&gt; Some EQ
+  | "&lt;" -&gt; Some LT          (* 演習問題 2-1 で追加 *)
+  | "&gt;" -&gt; Some GT          (* 演習問題 2-1 で追加 *)
+  | "&lt;=" -&gt; Some LE         (* 演習問題 5-1 で追加 *)
+  | "&gt;=" -&gt; Some GE         (* 演習問題 5-1 で追加 *)
+  | "&lt;&gt;" -&gt; Some NEQ        (* 演習問題 5-1 で追加 *)
+  | "-&gt;" -&gt; Some ARROW
+  | "::" -&gt; Some CONS       (* 追加 *)
+  | _ -&gt; None
+</pre>
+
+<p>
+次の式を実行し、追加したトークンの字句解析を確認する。
+</p>
+
+<pre>
+(* Ok [LPAREN; INT 1; COMMA; TRUE; COMMA; INT 3; RPAREN; EOF] *)
+lex "(1, true, 3)";;
+
+(* Ok [LBRACKET; RBRACKET; EOF] *)
+lex "[]";;
+
+(* Ok [LBRACKET; INT 1; SEMI; INT 2; SEMI; INT 3; RBRACKET; EOF] *)
+lex "[1; 2; 3]";;
+
+(* Ok [INT 1; CONS; INT 2; CONS; LBRACKET; RBRACKET; EOF] *)
+lex "1::2::[]";;
+
+(* Ok [IDENT "xs"; EOF] *)
+lex "xs";;
+
+(* Error "Lex error: unknown symbol ::-" *)
+lex "1::-1";;
+
+(* Ok [INT 1; CONS; MINUS; INT 1; EOF] *)
+lex "1 :: -1";;
+</pre>
+
+<h4>7-2. 構文解析器 <code>parse</code> の拡張</h4>
+
+<h5>7-2-1. <code>exp</code> 型の拡張と優先順位の整理</h5>
+
+<p>
+<code>exp</code> 型に次のコンストラクタを追加する。
+</p>
+
+<pre>
+type exp =
+  ...
+  | Tuple of exp list
+  | Empty
+  | Cons of exp * exp
+</pre>
+
+<p>
+<code>Tuple</code> は2個以上の要素を持つ組、<code>Empty</code> は空リスト、<code>Cons</code> は先頭要素と残りのリストを表す。
+</p>
+
+<p>
+優先順位は次のとおりとする。組とリストリテラルは <code>primary_expr</code> で扱い、<code>::</code> は <code>plus_minus_expr</code> より弱く、<code>comp_expr</code> より強い階層 <code>cons_expr</code> として配置する。
+</p>
+
+<pre>
+primary_expr     （整数、真偽値、変数、(e)、(e1, e2, ...)、[]、[e1; e2; ...]）
+    ↓
+app_expr         （e1 e2）
+    ↓
+unary_expr       （-e）
+    ↓
+times_div_expr   （*、/、mod）
+    ↓
+plus_minus_expr  （+、-）
+    ↓
+cons_expr        （::、右結合）
+    ↓
+comp_expr        （=、&lt;、&gt;、&lt;=、&gt;=、&lt;&gt;）
+    ↓
+fun_expr         （fun x -&gt; e）
+    ↓
+if_expr          （if e1 then e2 else e3）
+    ↓
+let_expr / let_rec_expr
+    ↓
+expr
+</pre>
+
+<p>
+なお、<code>&lt;</code> と <code>&gt;</code> は演習問題 2-1、<code>mod</code> は演習問題 2-3、<code>&lt;=</code>・<code>&gt;=</code>・<code>&lt;&gt;</code> は演習問題 5-1 で追加した演算子である。
+</p>
+
+<h5>7-2-2. 括弧と組の構文解析 <code>paren_or_tuple_expr</code></h5>
+
+<p>
+<code>(e)</code> は単なる括弧であり、<code>(e1, e2, ...)</code> は組である。どちらも開き括弧 <code>LPAREN</code> と最初の式 <code>first</code> を読み取るまでは共通しているため、第6章の <code>let_expr</code> と同様に <code>after_first</code> で次のトークンを調べる。
+</p>
+
+<p>
+この分岐に <code>&lt;|&gt;</code> ではなく <code>match ts with</code> を使う理由は、エラーメッセージの上書きを防ぐためである。仮に <code>&lt;|&gt;</code> を使うと、<code>(1, 2 +)</code> のようにカンマの後ろで構文エラーが起きたとき、左側の組分岐の失敗が捨てられて右側の <code>expect RPAREN</code> に切り替わり、本来の原因ではなく「閉じ括弧 <code>)</code> がない」というエラーに置き換わる。<code>COMMA</code> を見た時点で組の分岐に確定させておけば、要素内のエラーがそのまま返る。
+</p>
+
+<p>
+相互再帰 <code>let rec expr ... and ...</code> の中にある既存の <code>paren_expr</code> を、次の <code>paren_or_tuple_expr</code> に置き換える。
+</p>
+
+<pre>
+(* 括弧式 (e) または組 (e1, e2, ...) を解析する *)
+(* paren_or_tuple_expr : exp parser *)
+and paren_or_tuple_expr tokens =
+  match tokens with
+  | LPAREN :: rest -&gt;
+      let after_first first ts =
+        match ts with
+        | COMMA :: rest2 -&gt;
+            (* カンマが続く限り後続の要素を逆順に蓄積し、最後に元の順へ戻す *)
+            (* more : exp list -&gt; exp list parser *)
+            let rec more acc ts2 =
+              match ts2 with
+              | COMMA :: rest3 -&gt;
+                  (let* e = expr in
+                   more (e :: acc))
+                    rest3
+              | _ -&gt; return (List.rev acc) ts2
+            in
+            (let* second = expr in
+             let* elements = more [second; first] in
+             let* _ = expect RPAREN in
+             return (Tuple elements))
+              rest2
+        | _ -&gt;
+            (let* _ = expect RPAREN in
+             return first)
+              ts
+      in
+      (let* first = expr in
+       after_first first)
+        rest
+  | _ -&gt; Error "Parse error: expected ("
+</pre>
+
+<p>
+リスト先頭への追加 <code>e :: acc</code> は定数時間で済むため、<code>more</code> では要素を逆順にためていき、<code>COMMA</code> が途切れた時点で <code>List.rev acc</code> によって元の並びに戻す。また、空の括弧 <code>()</code> を単位値 <code>Unit</code> として追加したい場合は、先頭の <code>LPAREN :: rest</code> より前に <code>LPAREN :: RPAREN :: rest -&gt; return Unit rest</code> を置く。
+</p>
+
+<h5>7-2-3. 空リストとリストリテラルの構文解析 <code>list_expr</code></h5>
+
+<p>
+<code>[]</code> と <code>[e1; e2; e3]</code> はどちらも開き角括弧 <code>LBRACKET</code> から始まるため、1つの関数 <code>list_expr</code> にまとめて先頭トークンで分岐する。1つ目の分岐 <code>LBRACKET :: RBRACKET :: rest</code> が空リスト <code>Empty</code> を返し、2つ目の分岐 <code>LBRACKET :: rest</code> が1個以上の要素を読み取って <code>List.fold_right</code> で末尾の <code>Empty</code> から右向きに <code>Cons</code> を組み立てる。
+</p>
+
+<p>
+<code>paren_or_tuple_expr</code> と同じく、この関数も <code>expr</code> を呼び出すため <code>let rec expr ... and ...</code> の中に <code>and list_expr</code> として追加する。
+</p>
+
+<pre>
+(* 空リスト [] またはリストリテラル [e1; e2; ...] を解析する *)
+(* list_expr : exp parser *)
+and list_expr tokens =
+  match tokens with
+  | LBRACKET :: RBRACKET :: rest -&gt; return Empty rest
+  | LBRACKET :: rest -&gt;
+      (* セミコロンが続く限り後続の要素を逆順に蓄積し、最後に元の順へ戻す *)
+      (* elements : exp list -&gt; exp list parser *)
+      let rec elements acc ts =
+        match ts with
+        | SEMI :: rest2 -&gt;
+            (let* e = expr in
+             elements (e :: acc))
+              rest2
+        | _ -&gt; return (List.rev acc) ts
+      in
+      (let* first = expr in
+       let* es = elements [first] in
+       let* _ = expect RBRACKET in
+       return
+         (List.fold_right
+            (fun e acc -&gt; Cons (e, acc))
+            es
+            Empty))
+        rest
+  | _ -&gt; Error "Parse error: expected ["
+</pre>
+
+<p>
+<code>[1; 2; 3]</code> を渡すと、<code>es</code> は <code>[IntLit 1; IntLit 2; IntLit 3]</code> となり、<code>List.fold_right</code> によって <code>Cons (IntLit 1, Cons (IntLit 2, Cons (IntLit 3, Empty)))</code> が作られる。また、<code>[1; 2 +]</code> のようにセミコロンの後ろの式が不完全な場合も、<code>elements</code> が <code>SEMI</code> を確認した時点で分岐を確定しているため、本来の構文エラーがそのまま返る。
+</p>
+
+<h5>7-2-4. 右結合の <code>::</code> の構文解析 <code>cons_expr</code></h5>
+
+<p>
+<code>::</code> は右結合である。左辺 <code>e1</code> を <code>plus_minus_expr</code> で読んだあと、直後が <code>CONS</code> であれば右辺 <code>e2</code> を再び <code>cons_expr</code> 自身で読み取る。左結合の四則演算で使ったループ（アキュムレータで左から畳み込む処理）を使うと <code>(1 :: 2) :: []</code> のように結合方向が逆になるため注意する。
+</p>
+
+<pre>
+(* 右結合のリスト連結 (e1 :: e2) または加減算式を解析する *)
+(* cons_expr : exp parser *)
+and cons_expr tokens =
+  let after_lhs e1 rest =
+    match rest with
+    | CONS :: rest2 -&gt;
+        (let* e2 = cons_expr in
+         return (Cons (e1, e2)))
+          rest2
+    | _ -&gt; return e1 rest
+  in
+  (let* e1 = plus_minus_expr in
+   after_lhs e1)
+    tokens
+</pre>
+
+<p>
+右辺で <code>cons_expr</code> を再帰的に呼ぶため、<code>1 :: 2 :: []</code> は次の抽象構文木になる。
+</p>
+
+<pre>
+Cons (IntLit 1,
+  Cons (IntLit 2,
+    Empty))
+</pre>
+
+<p>
+また、<code>after_lhs</code> で <code>match rest with</code> を使っているため、<code>1 ::</code> のように右辺が欠けた入力でも <code>e1</code> を返す分岐へ戻らず、右辺不足の構文エラーがそのまま返る。
+</p>
+
+<h5>7-2-5. 優先順位への統合（<code>primary_expr</code> と <code>comp_expr</code>）</h5>
+
+<p>
+既存の <code>primary_expr</code> を次のコードに置き換え、<code>LPAREN</code> で <code>paren_or_tuple_expr</code> を、<code>LBRACKET</code> で <code>list_expr</code> を呼ぶようにする。
+</p>
+
+<pre>
+(* 基本要素（整数・真偽値・変数・括弧・組・リスト）を解析する *)
+(* primary_expr : exp parser *)
+and primary_expr tokens =
+  match tokens with
+  | INT n :: rest -&gt; return (IntLit n) rest
+  | TRUE :: rest -&gt; return (BoolLit true) rest
+  | FALSE :: rest -&gt; return (BoolLit false) rest
+  | IDENT x :: rest -&gt; return (Var x) rest
+  | LPAREN :: _ -&gt; paren_or_tuple_expr tokens
+  | LBRACKET :: _ -&gt; list_expr tokens
+  | _ -&gt; Error "Parse error: expected primary expression"
+</pre>
+
+<p>
+さらに、<code>comp_expr</code> の中で <code>plus_minus_expr</code> を呼び出している箇所をすべて <code>cons_expr</code> に書き換える。これにより、<code>1 :: [] = 2 :: []</code> のように <code>::</code> が比較演算より強く結合する。
+</p>
+
+<p>
+次の式を実行し、組・リスト・<code>::</code>の構文解析を確認する。エラーになる式の具体的なエラー文言は、既存の <code>expect</code> や <code>primary_expr</code> の実装に依存する。
+</p>
+
+<pre>
+(* Ok (Tuple [IntLit 1; BoolLit true; IntLit 3]) *)
+parse_string "(1, true, 3)";;
+
+(* Ok (IntLit 1) *)
+parse_string "(1)";;
+
+(* Ok (Tuple [IntLit 1; IntLit 2]) *)
+parse_string "(1, 2)";;
+
+(* Ok Empty *)
+parse_string "[]";;
+
+(* Ok (Cons (IntLit 1, Cons (IntLit 2, Cons (IntLit 3, Empty)))) *)
+parse_string "[1; 2; 3]";;
+
+(* Ok (Cons (IntLit 1, Cons (IntLit 2, Empty))) *)
+parse_string "1 :: 2 :: []";;
+
+(* Ok (Cons (Plus (IntLit 1, IntLit 2), Cons (Times (IntLit 3, IntLit 4), Empty))) *)
+parse_string "1 + 2 :: 3 * 4 :: []";;
+
+(* Ok (Eq (Cons (IntLit 1, Empty), Cons (IntLit 2, Empty))) *)
+parse_string "1 :: [] = 2 :: []";;
+
+(* Error (...) : :: の右辺がないため cons_expr 内で失敗する *)
+parse_string "1 ::";;
+
+(* Error (...) : + の右辺がないため primary_expr で失敗する *)
+parse_string "[1; 2 +]";;
+</pre>
+
+<h5>演習問題 7-1：空リストと非空リストの分岐順の検討</h5>
+
+<p>
+仮に <code>list_expr</code> を <code>match tokens with</code> ではなく選択演算子 <code>&lt;|&gt;</code> で <code>empty_list_expr &lt;|&gt; nonempty_list_expr</code> のように書いた場合と、順序を逆にして <code>nonempty_list_expr &lt;|&gt; empty_list_expr</code> と書いた場合について、<code>[]</code> および <code>[1; 2 +]</code> を与えたときの動作とエラーメッセージの違いを検討せよ。
+</p>
+
+<h5>演習問題 7-2：末尾セミコロンの許容</h5>
+
+<p>
+OCaml のリストリテラルでは <code>[1; 2;]</code> のように末尾にセミコロンを置くことも許されている。<code>list_expr</code> の <code>elements</code> を拡張し、<code>[1; 2;]</code> も <code>Cons (IntLit 1, Cons (IntLit 2, Empty))</code> として受理できるようにせよ。ただし <code>[;]</code> と <code>[1;; 2]</code> は構文エラーのままにすること。
+</p>
+
+<h3>8. パターンと <code>match</code> 式の追加</h3>
+
+<p>
+式とパターンは構文も意味も異なるため、別の代数的データ型 <code>pattern</code> と別のパーサ関数群を用意する。本章では OCaml の全パターンは扱わず、整数、真偽値、変数、ワイルドカード <code>_</code>、括弧と組、空リスト <code>[]</code>、リスト連結 <code>::</code> に限定して実装する。
+</p>
+
+<p>
+作業は次の2つの節に分けて進める。
+</p>
+
+<ul>
+<li><b>8-1. 字句解析器 <code>lex</code> の拡張：</b>キーワード <code>match</code>・<code>with</code>・<code>_</code> と記号 <code>|</code> のトークンを追加する。</li>
+<li><b>8-2. 構文解析器 <code>parse</code> の拡張：</b><code>pattern</code> 型と <code>exp</code> 型の <code>Match</code> を定義し、パターンパーサ群、<code>match_case</code>、<code>match_expr</code> を実装して優先順位に組み込む。</li>
+</ul>
+
+<h4>8-1. 字句解析器 <code>lex</code> の拡張</h4>
+
+<h5>8-1-1. <code>token</code> 型と <code>string_of_token</code> の拡張</h5>
+
+<p>
+<code>token</code> 型に次の4つのコンストラクタを追加する。
+</p>
+
+<pre>
+type token =
+  ...
+  | MATCH | WITH            (* 追加: match with *)
+  | UNDERSCORE              (* 追加: _ *)
+  | BAR                     (* 追加: | *)
+  | EOF
+</pre>
+
+<p>
+あわせて、<code>string_of_token</code> に次の4つの分岐を追加する。
+</p>
+
+<pre>
+  | MATCH -&gt; "match"
+  | WITH -&gt; "with"
+  | UNDERSCORE -&gt; "_"
+  | BAR -&gt; "|"
+</pre>
+
+<h5>8-1-2. キーワード <code>match</code>・<code>with</code>・<code>_</code> と記号 <code>|</code> の読み取り</h5>
+
+<p>
+追加するトークンの振り分け先は次のとおりである。
+</p>
+
+<ul>
+<li><b><code>token_of_symbol</code>：</b><code>|</code> は第5章で <code>is_symbol_char</code> に含まれているため、<code>token_of_symbol</code> に <code>"|" -&gt; Some BAR</code> を追加するだけで読み取れる。なお、<code>|0</code> や <code>|[]</code> は空白なしでも分割されるが、<code>|-1</code> は <code>'|'</code> と <code>'-'</code> がともに記号文字であるため未登録記号 <code>"|-"</code> のエラーになる。</li>
+<li><b><code>token_of_word</code>：</b><code>match</code> と <code>with</code> に加えて、ワイルドカード <code>_</code> も <code>token_of_word</code> で扱う。OCaml では <code>_</code> が <code>foo_bar</code> や <code>_x</code> のように識別子の一部として使われるため、記号ではなく単語の読み取り経路に置く必要がある（もし第2章・第4章で作った単語判定関数に <code>'_'</code> がまだ含まれていない場合は、識別子文字の判定に <code>'_'</code> を追加する）。</li>
+</ul>
+
+<p>
+<code>token_of_symbol</code> と <code>token_of_word</code> を次のように更新する。
+</p>
+
+<pre>
+(* 記号文字列を対応するトークンに変換する *)
+(* token_of_symbol : string -&gt; token option *)
+let token_of_symbol sym =
+  match sym with
+  | "+" -&gt; Some PLUS
+  | "-" -&gt; Some MINUS
+  | "*" -&gt; Some TIMES
+  | "/" -&gt; Some DIV
+  | "=" -&gt; Some EQ
+  | "&lt;" -&gt; Some LT          (* 演習問題 2-1 で追加 *)
+  | "&gt;" -&gt; Some GT          (* 演習問題 2-1 で追加 *)
+  | "&lt;=" -&gt; Some LE         (* 演習問題 5-1 で追加 *)
+  | "&gt;=" -&gt; Some GE         (* 演習問題 5-1 で追加 *)
+  | "&lt;&gt;" -&gt; Some NEQ        (* 演習問題 5-1 で追加 *)
+  | "-&gt;" -&gt; Some ARROW
+  | "::" -&gt; Some CONS
+  | "|" -&gt; Some BAR         (* 追加 *)
+  | _ -&gt; None
+
+(* 単語を対応する予約語トークンまたは識別子トークンに変換する *)
+(* token_of_word : string -&gt; token *)
+let token_of_word w =
+  match w with
+  | "true" -&gt; TRUE
+  | "false" -&gt; FALSE
+  | "mod" -&gt; MOD            (* 演習問題 2-3 で追加 *)
+  | "if" -&gt; IF
+  | "then" -&gt; THEN
+  | "else" -&gt; ELSE
+  | "let" -&gt; LET
+  | "in" -&gt; IN
+  | "rec" -&gt; REC
+  | "fun" -&gt; FUN
+  | "match" -&gt; MATCH        (* 追加 *)
+  | "with" -&gt; WITH          (* 追加 *)
+  | "_" -&gt; UNDERSCORE       (* 追加 *)
+  | _ -&gt; IDENT w
+</pre>
+
+<p>
+なお、<code>"_"</code> を <code>UNDERSCORE</code> として予約語化すると、<code>let _ = 1 in 2</code> や <code>fun _ -&gt; 1</code> は既存の <code>ident_p</code> では弾かれるようになる。ワイルドカード束縛を <code>let</code> や <code>fun</code> でも使いたい場合は、後の拡張で <code>UNDERSCORE</code> を受理する専用のパターン判定へ広げる。
+</p>
+
+<p>
+次の式を実行し、<code>match</code>・<code>with</code>・<code>|</code>・<code>_</code> の字句解析を確認する。
+</p>
+
+<pre>
+(* Ok [MATCH; IDENT "x"; WITH; BAR; INT 0; ARROW; INT 1; BAR; UNDERSCORE; ARROW; INT 2; EOF] *)
+lex "match x with | 0 -&gt; 1 | _ -&gt; 2";;
+
+(* Ok [MATCH; IDENT "xs"; WITH; BAR; LBRACKET; RBRACKET; ARROW; INT 0; BAR; IDENT "x"; CONS; IDENT "rest"; ARROW; IDENT "x"; EOF] *)
+lex "match xs with | [] -&gt; 0 | x::rest -&gt; x";;
+
+(* Ok [UNDERSCORE; EOF] *)
+lex "_";;
+
+(* Ok [IDENT "_x"; EOF] *)
+lex "_x";;
+
+(* Ok [IDENT "x_1"; EOF] *)
+lex "x_1";;
+
+(* Ok [IDENT "match1"; EOF] *)
+lex "match1";;
+</pre>
+
+<h4>8-2. 構文解析器 <code>parse</code> の拡張</h4>
+
+<h5>8-2-1. <code>pattern</code> 型と <code>exp</code> 型の拡張</h5>
+
+<p>
+パターンの抽象構文木 <code>pattern</code> 型を新しく定義し、<code>exp</code> 型に <code>Match</code> を追加する。
+</p>
+
+<pre>
+type pattern =
+  | PWildcard
+  | PVar of string
+  | PInt of int
+  | PBool of bool
+  | PTuple of pattern list
+  | PNil
+  | PCons of pattern * pattern
+
+type exp =
+  ...
+  | Match of exp * (pattern * exp) list
+</pre>
+
+<p>
+<code>PWildcard</code> は値を束縛せずに任意のものに一致するパターン、<code>PVar</code> は一致した値を指定の変数名に束縛するパターン、<code>PInt</code> と <code>PBool</code> は値が一致するときだけ通るリテラルパターンである。
+</p>
+
+<h5>8-2-2. 基本パターン・括弧・組・リストパターンの構文解析</h5>
+
+<p>
+パターンパーサは <code>expr</code> を呼び出さないため、<code>let rec expr ... and ...</code> より手前に独立した相互再帰の関数群として定義できる。
+</p>
+
+<ul>
+<li><b><code>paren_or_tuple_pattern</code>：</b>第7章の <code>paren_or_tuple_expr</code> と同じ構造である。最初のパターン <code>first</code> を読んだあとに <code>COMMA</code> があれば組パターン <code>PTuple</code> を作り、なければ閉じ括弧 <code>RPAREN</code> を消費して単なる括弧付きパターン <code>first</code> を返す。これにより <code>(x, y)</code> だけでなく <code>(x :: xs) :: rest</code> のようなネストした括弧パターンも解析できる。ここでは式の組と同じく、組パターンには常に括弧を必要とする規則にしている。</li>
+<li><b><code>atomic_pattern</code>：</b>ワイルドカード、整数、真偽値、変数、空リスト <code>[]</code>、括弧・組パターンを先頭トークンで振り分ける。</li>
+<li><b><code>pattern</code>：</b>第7章の <code>cons_expr</code> と同じ構造で、右結合の <code>::</code> を解析する。</li>
+</ul>
+
+<p>
+<code>let rec expr ...</code> の直前に、次の3つの関数を定義する。
+</p>
+
+<pre>
+(* 括弧付きパターン (p) または組パターン (p1, p2, ...) を解析する *)
+(* paren_or_tuple_pattern : pattern parser *)
+let rec paren_or_tuple_pattern tokens =
+  match tokens with
+  | LPAREN :: rest -&gt;
+      let after_first first ts =
+        match ts with
+        | COMMA :: rest2 -&gt;
+            (* more : pattern list -&gt; pattern list parser *)
+            let rec more acc ts2 =
+              match ts2 with
+              | COMMA :: rest3 -&gt;
+                  (let* p = pattern in
+                   more (p :: acc))
+                    rest3
+              | _ -&gt; return (List.rev acc) ts2
+            in
+            (let* second = pattern in
+             let* ps = more [second; first] in
+             let* _ = expect RPAREN in
+             return (PTuple ps))
+              rest2
+        | _ -&gt;
+            (let* _ = expect RPAREN in
+             return first)
+              ts
+      in
+      (let* first = pattern in
+       after_first first)
+        rest
+  | _ -&gt; Error "Parse error: expected ("
+
+(* 単体で完結する基本パターンを解析する *)
+(* atomic_pattern : pattern parser *)
+and atomic_pattern tokens =
+  match tokens with
+  | UNDERSCORE :: rest -&gt; return PWildcard rest
+  | INT n :: rest -&gt; return (PInt n) rest
+  | TRUE :: rest -&gt; return (PBool true) rest
+  | FALSE :: rest -&gt; return (PBool false) rest
+  | IDENT x :: rest -&gt; return (PVar x) rest
+  | LBRACKET :: RBRACKET :: rest -&gt; return PNil rest
+  | LPAREN :: _ -&gt; paren_or_tuple_pattern tokens
+  | _ -&gt; Error "Parse error: expected pattern"
+
+(* 右結合の :: を含むパターン全体を解析する *)
+(* pattern : pattern parser *)
+and pattern tokens =
+  let after_lhs p1 rest =
+    match rest with
+    | CONS :: rest2 -&gt;
+        (let* p2 = pattern in
+         return (PCons (p1, p2)))
+          rest2
+    | _ -&gt; return p1 rest
+  in
+  (let* p1 = atomic_pattern in
+   after_lhs p1)
+    tokens
+</pre>
+
+<p>
+なお、負の整数パターン <code>-1</code> はここでは扱っていない。対応させたい場合は <code>atomic_pattern</code> に <code>MINUS :: INT n :: rest -&gt; return (PInt (-n)) rest</code> の分岐を追加できる。
+</p>
+
+<h5>8-2-3. 1本の節の構文解析 <code>match_case</code></h5>
+
+<p>
+<code>match</code> 式の1本の節は <code>p -&gt; e</code> の形をしている。先頭の縦棒 <code>|</code> は最初の節では省略できるため、<code>|</code> の消費は複数節をまとめて扱う <code>match_expr</code> 側で行う。
+</p>
+
+<p>
+<code>match_case</code> は <code>expr</code> を呼び出すため、<code>let rec expr ... and ...</code> の中（<code>fun_expr</code> と <code>comp_expr</code> の間）に <code>and</code> で追加する。
+</p>
+
+<pre>
+(* 1本の節 (p -&gt; e) を解析する *)
+(* match_case : (pattern * exp) parser *)
+and match_case tokens =
+  (let* p = pattern in
+   let* _ = expect ARROW in
+   let* e = expr in
+   return (p, e))
+    tokens
+</pre>
+
+<h5>8-2-4. 複数の節と <code>match</code> 式の構文解析 <code>match_expr</code> と優先順位への統合</h5>
+
+<p>
+<code>match_expr</code> では、<code>MATCH</code>、対象の式 <code>target</code>、<code>WITH</code> を読んだあと、先頭に <code>BAR</code> があれば読み飛ばす。続けて最初の節 <code>first</code> を必ず1本読み込み、その後は <code>BAR</code> が続く限り残りの節を <code>cases</code> で繰り返し読み取る。最初の節を必須にしているため、節が1本もない <code>match e with</code> は構文エラーになる。また、<code>cases</code> でも <code>match ts with | BAR :: rest2 -&gt; ...</code> としているため、<code>| _ -&gt;</code> のように節の途中が不完全な場合もエラーが上書きされずにそのまま返る。
+</p>
+
+<p>
+<code>match_case</code> の直後に次の <code>match_expr</code> を追加する。
+</p>
+
+<pre>
+(* match e with | p1 -&gt; e1 | p2 -&gt; e2 ... を解析する *)
+(* match_expr : exp parser *)
+and match_expr tokens =
+  match tokens with
+  | MATCH :: rest -&gt;
+      let after_with target ts0 =
+        (* 最初の節の直前の | は任意なので、あれば読み飛ばす *)
+        let ts_after_bar =
+          match ts0 with
+          | BAR :: rest2 -&gt; rest2
+          | _ -&gt; ts0
+        in
+        (* cases : (pattern * exp) list -&gt; (pattern * exp) list parser *)
+        let rec cases acc ts =
+          match ts with
+          | BAR :: rest2 -&gt;
+              (let* c = match_case in
+               cases (c :: acc))
+                rest2
+          | _ -&gt; return (List.rev acc) ts
+        in
+        (let* first = match_case in
+         let* more = cases [] in
+         return (Match (target, first :: more)))
+          ts_after_bar
+      in
+      (let* target = expr in
+       let* _ = expect WITH in
+       after_with target)
+        rest
+  | _ -&gt; comp_expr tokens
+</pre>
+
+<p>
+この実装では、節の本体を <code>expr</code> で読み、続く <code>|</code> を貪欲に消費する。そのため、実際の OCaml と同様に <code>match x with | 0 -&gt; match y with | 1 -&gt; 2 | _ -&gt; 3 | _ -&gt; 4</code> のような入れ子の <code>match</code> では、後ろの <code>| _ -&gt; 4</code> が内側の <code>match y</code> の節として解釈される。内側の <code>match</code> の節を閉じたい場合は <code>(match y with ...)</code> のように括弧で囲む。
+</p>
+
+<p>
+最後に、優先順位に組み込むため、<code>fun_expr</code> の末尾分岐（<code>| _ -&gt; comp_expr tokens</code>）を <code>| _ -&gt; match_expr tokens</code> に書き換える。これにより全体の階層は次のようになる。
+</p>
+
+<pre>
+primary_expr     （整数、真偽値、変数、(e)、(e1, e2, ...)、[]、[e1; e2; ...]）
+    ↓
+app_expr         （e1 e2）
+    ↓
+unary_expr       （-e）
+    ↓
+times_div_expr   （*、/、mod）
+    ↓
+plus_minus_expr  （+、-）
+    ↓
+cons_expr        （::、右結合）
+    ↓
+comp_expr        （=、&lt;、&gt;、&lt;=、&gt;=、&lt;&gt;）
+    ↓
+match_expr       （match e with | p -&gt; e ...）
+    ↓
+fun_expr         （fun x -&gt; e）
+    ↓
+if_expr          （if e1 then e2 else e3）
+    ↓
+let_expr / let_rec_expr
+    ↓
+expr
+</pre>
+
+<p>
+次の式を実行し、パターンと <code>match</code> 式の構文解析を確認する。エラーになる式の具体的なエラー文言は、既存の <code>atomic_pattern</code> や <code>primary_expr</code> の実装に依存する。
+</p>
+
+<pre>
+(* Ok (Match (Var "x", [(PInt 0, IntLit 1); (PWildcard, IntLit 2)])) *)
+parse_string "match x with | 0 -&gt; 1 | _ -&gt; 2";;
+
+(* 先頭の | を省略しても同じ構文木になる *)
+(* Ok (Match (Var "x", [(PInt 0, IntLit 1); (PWildcard, IntLit 2)])) *)
+parse_string "match x with 0 -&gt; 1 | _ -&gt; 2";;
+
+(* Ok (Match (Var "xs", [(PNil, IntLit 0); (PCons (PVar "x", PVar "rest"), Var "x")])) *)
+parse_string "match xs with | [] -&gt; 0 | x :: rest -&gt; x";;
+
+(* Ok (Match (Var "pair", [(PTuple [PVar "x"; PVar "y"], Plus (Var "x", Var "y"))])) *)
+parse_string "match pair with | (x, y) -&gt; x + y";;
+
+(* Ok (Match (Var "xs", [(PCons (PTuple [PVar "x"; PVar "y"], PVar "rest"), Plus (Var "x", Var "y")); (PNil, IntLit 0)])) *)
+parse_string "match xs with | (x, y) :: rest -&gt; x + y | [] -&gt; 0";;
+
+(* Ok (Match (Var "x", [(PInt 0, IntLit 1); (PWildcard, IntLit 2)])) *)
+parse_string "match x with | (0) -&gt; 1 | _ -&gt; 2";;
+
+(* Error (...) : 節が1本もないため atomic_pattern で失敗する *)
+parse_string "match x with";;
+
+(* Error (...) : -&gt; の右辺がないため primary_expr で失敗する *)
+parse_string "match x with | 0 -&gt; 1 | _ -&gt;";;
+</pre>
+
+<h5>演習問題 8-1：リストリテラルパターンの追加</h5>
+
+<p>
+<code>[x; y]</code> のような固定長リストのパターンを <code>PCons (PVar "x", PCons (PVar "y", PNil))</code> へ変換できるように、<code>atomic_pattern</code> 内の <code>LBRACKET</code> 分岐を拡張せよ。<code>[]</code> はそのまま <code>PNil</code> を返すようにすること。
+</p>
+
+<h5>演習問題 8-2：<code>let</code> と <code>fun</code> でのワイルドカード <code>_</code> の受理</h5>
+
+<p>
+8-1-2 で <code>"_"</code> を <code>UNDERSCORE</code> トークンにしたため、そのままでは <code>let _ = 1 in 2</code> や <code>fun _ -&gt; 1</code> がエラーになる。これらを <code>Let ("_", IntLit 1, IntLit 2)</code> および <code>Fun ("_", IntLit 1)</code> として解析できるよう、束縛名を読む処理を見直せ。
+</p>
+
+<h3>9. 発展課題</h3>
+<h4>9-1. 逐次実行</h4>
+
+<p>
+<code>e1; e2</code> は低い優先順位を持つ右結合の構文として解析し、<code>Seq (e1, e2)</code> または <code>Let ("_", e1, e2)</code> へ変換できる。<code>;</code> のトークン <code>SEMI</code> は第7章ですでに追加済みであり、<code>list_expr</code> の角括弧内部の要素区切りと、式全体の逐次実行は構文解析の階層が異なるためそのまま区別できる。
+</p>
+
+<h4>9-2. 例外</h4>
+
+<p>
+<code>raise e</code> と <code>try e with p -&gt; e</code> を追加する場合、<code>token_of_word</code> に <code>"raise"</code>・<code>"try"</code> を追加し、<code>exp</code> 型に <code>Raise of exp</code> と <code>TryWith of exp * (pattern * exp) list</code> を追加する。<code>try ... with</code> の節の解析には、第8章の <code>match_case</code> と <code>cases</code> の処理をそのまま再利用できる。
+</p>
+
+<h4>9-3. 相互再帰</h4>
+
+<p>
+<code>let rec f x = ... and g y = ... in ...</code> を扱うには、<code>token_of_word</code> に <code>"and"</code> を追加し、<code>LetRec</code> の構文木を1つの関数定義ではなく関数定義のリストとして保持する形へ拡張する。
+</p>
+
+<h4>9-4. 演算子の関数化</h4>
+
+<p>
+<code>(+)</code> のように括弧で囲んだ演算子記号を通常の関数値（例：<code>Var "+"</code> や専用の <code>Op</code> コンストラクタ）として読めるようにすると、<code>(+) 10 20</code> や部分適用 <code>(+) 1</code> を扱える。<code>paren_or_tuple_expr</code> の <code>LPAREN :: rest</code> 分岐の先頭で、演算子トークンと <code>RPAREN</code> が連続する並びを検査すればよい。
+</p>
 
 <hr>    
 <a href="https://www.logic.cs.tsukuba.ac.jp/jikken/">トップ</a>,
